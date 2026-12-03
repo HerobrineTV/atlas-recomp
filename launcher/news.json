@@ -1,0 +1,56 @@
+[
+ {
+  "title": "0.5 Frame generation & speed",
+  "date": "2026-12-01",
+  "text": "Up to your monitor's refresh rate: pictures made between the game's 60 by the GPU's optical flow engine. Plus -O2 builds and queued presents.",
+  "items": [
+   "Frame generation (NVIDIA RTX 30+): x2, x3, x4 or one picture per refresh (164 Hz tested)",
+   "Taken from nmqx/smo-recomp (GPL-3)",
+   "Game and runtime built with -O2 for Zen: 36 -> 59 fps at the opening hill",
+   "The overlay shows shown and game fps"
+  ]
+ },
+ {
+  "title": "0.4 Debug menu & English",
+  "date": "2026-12-01",
+  "text": "F1 in the game opens a debug menu with live settings and a performance overlay. Everything is English by default; German can be chosen.",
+  "items": [
+   "F1: FPS, frame-time graph, draws, shader jobs, RAM / VRAM",
+   "Live: vsync, missing-shader behaviour, filtering, volume, mouse",
+   "Alt-Tab: keep running, run muted or pause (no more buzzing sound)",
+   "Game language: English by default, every language of the game selectable",
+   "The amiibo menu moved to F2"
+  ]
+ },
+ {
+  "title": "0.3 Modding API",
+  "date": "2026-12-01",
+  "text": "Code mods as DLLs: hook game functions by name, change input, run code every frame. With documentation and two example mods.",
+  "items": [
+   "plugin.dll per mod, smo_mod_init()",
+   "Hooks on 66,148 named game functions",
+   "on_frame, on_input, on_exit",
+   "Docs under Mods → For developers"
+  ]
+ },
+ {
+  "title": "0.2 Launcher & PC controls",
+  "date": "2026-12-01",
+  "text": "New launcher with mods from GameBanana, a save editor and settings. WASD + mouse camera by default; controllers still work.",
+  "items": [
+   "WASD to move, mouse = camera, Space to jump, left click = cap",
+   "Controller and keyboard together as player 1",
+   "Key bindings set in the launcher by pressing the key"
+  ]
+ },
+ {
+  "title": "0.1 Shader cache & loading screen",
+  "date": "2026-12-01",
+  "text": "The shader cache is now saved: after the first time, loading screens take a fraction of a second. The loading screen shows progress and time left.",
+  "items": [
+   "The cache folder is created (before, every cache was lost)",
+   "\"Preparing shaders\" with X / Y and time left",
+   "The pipeline cache (~300 MB) is read at start"
+  ]
+ }
+]

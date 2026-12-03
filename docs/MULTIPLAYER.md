@@ -1,0 +1,235 @@
+# Multiplayer (in progress)
+
+Co-op over Steam: invite friends, everyone controls their own character in the same level. Built in stages:
+
+1. **Sessions (done):** Steam lobbies and invites, or a UDP port (LAN, or two games on one PC), a handshake that keeps
+   different versions apart, the player list, the host's settings and game mode. `runtime/coop.c`, `runtime/coop_net.c`.
+   The online menu on the title screen lists the games and opens one (below). `runtime/smo_online.c`.
+2. **Save and achievements (done):** the host's save is the session's save; the client's own save is backed up and
+   comes back (below). `runtime/coop_save.c`.
+3. **The other players in the level (done):** Mario, cap, animation, costume and captures of every player, the
+   enemies shared by all, each player's name above them (below). `runtime/coop_player.c`, `runtime/coop_enemy.c`.
+4. **World sync (first part):** moons, and everyone following the host to another kingdom (below).
+   `runtime/coop_world.c`. The host chooses whether everyone follows; if not, moons are shared only between players in
+   the same kingdom. Still to come: other world state (checkpoints, coins, the Odyssey's state).
+5. **Mods and versions (to do):**
+   - *Missing mod notice:* when a joining player lacks a mod the host uses (or has one the host doesn't), both sides
+     get a message that names the mod, instead of the game going out of sync.
+   - *Version mismatch notice:* when the net protocol or game build differs, the player gets a message that says which
+     versions they and the host have. Today such a lobby is just filtered out by `smorc_version` (below).
+   - *Mods and versions in public lobbies:* the lobby browser shows each public lobby's version and mods (with their
+     versions), so players see before joining whether they can.
+
+The first mode is the co-op playthrough. The session carries a game mode from the start, so hide and seek, tag and free
+roam use the same players, roles (hider, seeker, it) and host settings and only add their own messages.
+
+## The online menu
+
+The title menu has one more row below Options: **Online** opens the online menu, drawn like the game's own menus. A line
+in the corner says **ONLINE GAMES   F4 / X**: X on the controller on the title screen, or F4 at any time, opens it as
+well, also when a mod changes the title menu. `SMO_TITLE_ROW=0` leaves the title menu as the game has it.
+
+How the row is made (`runtime/smo_online.c`): the title menu is the game's pause menu, whose sixth row (Save) the title
+hides. The layout's title animation is given that row again, one place below Options, when the game loads it; the
+title's sixth choice points to it; deciding it opens the online menu instead of saving. The in-game pause menu is
+unchanged. The row's text box holds 9 characters (its size comes from the game), hence "Online".
+
+- **Online games:** the games you can join, in sections: invitations to you, your Steam friends' games (friends-only
+  lobbies included), public games, and games on your network (LAN). A game with a password shows `[locked]` and asks
+  for it. X refreshes; the list also refreshes itself every two seconds.
+- **Host an online game:** who can join (friends only, public, private = invited only, or LAN without Steam), a
+  password, the number of players, the game mode and whether everyone follows the host to another kingdom. "Open the
+  game" opens it and closes the menu: then choose your save file in the title menu as always (stage 2 shares it).
+- **While in a game:** the players with their ping, "Invite friends" (Steam), the follow setting (host), and leaving.
+
+Someone joining or leaving shows a short pop-up in the corner.
+
+## Console (F9)
+
+Everything is also in the console, `coop help` lists it:
+
+| Command | |
+| --- | --- |
+| `coop host` | open a friends-only Steam lobby (`public` / `private` also) |
+| `coop invite` | Steam's invite dialog; friends can also use "Join game" in Steam |
+| `coop list` / `coop join <lobby>` | public lobbies of this game version / join one |
+| `coop host udp [port]` / `coop join udp <address[:port]>` | without Steam (default port 27031) |
+| `coop status`, `coop say <text>`, `coop leave` | |
+| `coop mode ...`, `coop follow on\|off` | host only |
+
+Steam needs Valve's `steam_api64.dll` (Steamworks SDK). It is shipped in `third_party/steamworks/win64/` (Valve's file
+under the Steamworks SDK license, see the README there); the build copies it next to the exe. `SMO_STEAM_DLL` names
+another one, and a Steamworks SDK unpacked to `deps/steamworks/` is found too. It is loaded at run time; building needs
+nothing of it. SDK 1.53 or newer; newer DLLs that only have
+`SteamAPI_InitFlat` work too. Without it, UDP works. `SMO_COOP="<command>"` runs a `coop` command
+at start (tests: two games on one PC, `host udp` and `join udp 127.0.0.1`).
+
+## Steam app
+
+Multiplayer uses Valve's public Steamworks test app (AppID 480, "Spacewar") for lobbies and networking. This project
+has no Steam app of its own and is not affiliated with or endorsed by Valve. Steam will show you as playing
+"Spacewar". This will be removed upon request by Valve.
+
+There are no Steam store plans.
+
+**Steam at start, overlay:** when the Steam client is running, the game opens Steam as it starts (`coop_net.c`,
+`net_steam_at_start`), so Steam shows it while it runs, friends see you and can join, and the Steam overlay opens with
+Shift+Tab. The overlay draws through Steam's Vulkan layer (`VK_LAYER_VALVE_steam_overlay`), which the Vulkan loader
+enables only with `ENABLE_VK_LAYER_VALVE_steam_overlay_1=1` (Steam sets it for games it starts itself). The renderer, on
+its thread before its first Vulkan call, sets it and opens Steam (`coop.c` `coop_steam_early`: the network thread starts
+early and polls only the network until `coop_init`): Steam's overlay renderer (`gameoverlayrenderer64.dll`, loaded by
+`SteamAPI_Init`) must be in the process before the instance, device and swapchain are made. When Steam opened only in
+`coop_init`, after the swapchain, every part was loaded and Shift+Tab still did nothing. `SteamAPI_Init` also switches on
+Steam's pipeline recorder (`VK_LAYER_VALVE_steam_fossilize`); opened before the renderer, it recorded every one of the
+~15000 pipeline libraries the renderer builds at each start, and the game fell to 10 fps. It is kept off
+(`DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1`; the renderer has its own pipeline cache), `SMO_STEAM_FOSSILIZE=1` lets
+Steam have it. Checked: Steam opens before the swapchain, no Fossilize layer, 60 fps as with Steam opened late; opening
+the overlay by hand not yet checked. Without a running Steam client nothing is tried and the co-op menu opens Steam
+later, as before. `SMO_STEAM_AT_START=0` leaves Steam to the co-op menu, `SMO_STEAM_EARLY=0` opens it in `coop_init`
+as before (no overlay), `SMO_STEAM_OVERLAY=0` keeps the overlay's layer off; tests over UDP (`SMO_COOP=... udp`) do not
+open Steam.
+
+## Discord Rich Presence
+
+`runtime/discord_rpc.c`, without Discord's SDK: the desktop client's local pipe (`\\.\pipe\discord-ipc-0`..`9`), a
+handshake with the application id, then `SET_ACTIVITY`. Discord shows "Playing solo" / "Playing co-op" / "Hosting
+co-op" with the number of players (party size), the kingdom the player is in or "In the menus", and the time since the
+game started. The kingdom is the game's (`GameDataFunction::getCurrentWorldId`, every two seconds while Mario moves).
+It is sent on every change, at most once in 4 s, and once a minute otherwise; without a Discord client it looks again
+every 20 s. The application (its name, which Discord shows after "Playing", and an image with the key `logo`) is made
+in Discord's developer portal by the project's owner; `runtime/discord_config.h` names its id (empty: off).
+`SMO_DISCORD_CLIENTID=<id>` overrides it, `SMO_DISCORD=0` turns it off, `SMO_DISCORD_DEBUG=1` logs what is sent and
+answered. Checked against a running Discord client with a placeholder id: the handshake goes through the pipe and the
+client answers (`Invalid Client ID`, logged, no further tries). With the project's id the client takes the activity
+("Atlas Recomp", "Playing solo", "In the menus", then "Cascade Kingdom" once in play); co-op party size not yet checked.
+
+## One place for the configuration
+
+`runtime/steam_config.h` is the only file that names the AppID (the notices in the launcher and docs only quote it).
+
+- `STEAM_APP_ID`: 480 for now; 0 turns the multiplayer off.
+- `SMO_STEAM_APPID`: an environment variable that overrides the AppID at run time (0 = off).
+
+## Only our lobbies
+
+Every lobby we create carries two metadata keys:
+
+| Key | Value |
+| --- | --- |
+| `smorc_project` | the project key (`STEAM_LOBBY_PROJECT`) |
+| `smorc_version` | `<net protocol>-<game build id>` |
+
+Every lobby search filters on both keys with "equal". We never list other Spacewar lobbies, and other programs don't see
+ours. A joined lobby is checked once more before any data is sent. Players with different game versions or protocol
+versions never meet.
+
+## Host rights
+
+Console commands that change the game for everyone (F9 console, `/` commands) are accepted only from the lobby host.
+
+## Saves
+
+- **The host's save is the session's save.** On joining, the host sends their save folder (as last written to disk) to
+  the client. On the title screen the client's game puts it in place and reads it again; a pop-up says which file the
+  host plays (and again whenever the host loads another one). Everyone has the same progress: moons, kingdoms, coins
+  and outfits.
+- **The client's own save is never at risk.** Before the host's save is loaded, the client's save folder is copied
+  into a backup folder (`userdata/coop_backup/<time>/save`; `userdata/coop_backup/ACTIVE` names it). When the session
+  ends, the copy comes back: at once on the title screen, otherwise on the next return to it, and until then nothing
+  the game saves is written (the host's progress never lands on the own save). When the game closes, the copy comes
+  back too. After a crash or a killed process, the next start of the game finds `ACTIVE` and restores the backup
+  before anything else. The backup folders stay; they can be deleted by hand.
+
+## Achievements in co-op
+
+Achievements belong to a save: every save file has its own (`userdata/achievements/<save>.json`).
+
+- **Host:** uses the achievements of the save they loaded, as in single player.
+- **Clients:** while they play on the host's save, its achievements are kept under the save name `COOP`
+  (`userdata/achievements/COOP.json`, the host's file that was written last). The first look records what the host's
+  save already has, without pop-ups. The host's achievement pop-ups are sent to everyone and show for all players;
+  clients show none of their own meanwhile. The host's save is shared again on every join, so `COOP` is one and the
+  same across all co-op sessions.
+
+## The other players
+
+Each game sends its Mario about 30 times a second (`COOP_MSG_PLAYER_STATE`, unreliable; the host passes it on the same
+way): stage, position, rotation, what the player's `PlayerAnimator` is told and has (animation, sub and upper body
+animation, frame, speed, blend of the running animations, cap on or off), the thrown Cappy, the capture and the costume.
+The other games show it as a puppet in the same stage:
+
+- **Mario:** a model made as the game makes the player's (`PlayerFunction::initMarioModelActor`) with a
+  `PlayerModelHolder` and its own `PlayerAnimator`, as Yoshi's Mario has one. The animator is told the same as the
+  other player's; speed and blend are taken from what that animator has, since `startAnim` resets them without a call.
+- **Cappy:** the cap model `HackCap` uses (`PlayerFunction::createCapModelName`), made as for a demo (the stage's update
+  lists have no room for a second player cap) and moved, turned and spun by the puppet code.
+- **Costume:** each puppet is made in the costume its player had when the stage was made. A costume changed later shows
+  from the next stage on: the game makes actors only while a stage is made.
+- **Captures:** every enemy that can be captured registers itself while the stage is made
+  (`PlayerHackStartShaderCtrl`); before the stage's update lists are built (`al::Scene::endInit`) each puppet gets a model
+  of each, without hit sensors. A capturing player is shown as that model, with the captured enemy's position, rotation
+  and action. Hidden models also stop their effects. Mario's cap and moustache on the captured enemy are not shown yet.
+
+A captured enemy that is shared (next section) is shown as that enemy itself, not as the puppet's model of it; the
+capturing player's cap is shown on it where their game has it.
+
+Each puppet has its player's name (Steam name, or the name given over UDP) above its head: white letters with a dark
+rim, nothing around them. `coop_player.c` puts it on screen with the camera's view and projection, `debug_menu.c` draws
+the letters into a picture with alpha, `nvn_vk_draw.c` draws that into the swapchain image with blending (two small
+shader stages made at run time with `smo_glslang.dll`). It is not hidden behind walls. In hide and seek there are none
+(the seekers find the others by looking). `SMO_NAME_TAGS=0` turns them off.
+
+## The enemies
+
+The enemies are shared by everyone in the stage (`runtime/coop_enemy.c`): every actor with a model that gets an enemy
+sensor (`al::HitSensorKeeper::addSensor`, types Enemy, EnemyBody, EnemyAttack) while the stage is made, and every one that
+can be captured. The blocks of the 2D sections have enemy sensors too and are left out. The stage lists them in the order
+it makes them, the same in every game; a hash of the model names keeps different lists apart. Each enemy is run by one
+game, its **owner**: there the game's own code moves it, thinks for it and hits with it. The owner sends its position,
+rotation, action, nerve (the state its code is in; nerves are the game's static data, the same address everywhere) and
+whether it lives, 20 times a second (`COOP_MSG_ENEMY_STATE`, unreliable). The other games skip its nerve and set what they
+are told, so their copy stands where the owner's is, plays the same action, is in the same nerve and hits their Mario
+there.
+
+- **Who owns what:** the player with the lowest index in the stage gives each living enemy to the nearest player (5 m
+  margin, at most once a second per enemy) and tells everyone (`COOP_MSG_ENEMY_OWNERS`). So an enemy chases the player
+  nearest to it, as in a game alone.
+- **Hits:** when a game's Mario, Cappy or capture hits an enemy another game owns and the hit changes its nerve (a
+  stomp, a capture; a push does not), it takes the enemy at once
+  (`COOP_MSG_ENEMY_CLAIM`) and its own code plays the stomp, the knock-back or the capture; the enemy stays with it for
+  3 s. A captured enemy stays with the capturing game, and its copies elsewhere hit no one.
+- **Off screen:** the game stops actors out of view. An enemy owned by a game runs there off screen too while others are
+  in the stage (also when its own code turns that on, as the Chain Chomp's does with no player near), so they do not
+  see it stand still in the middle of an attack. The copies of the other games' enemies are never stopped either: they are placed only
+  while they move.
+- **Not shared:** what an enemy drops (coins, hearts) appears in the game that defeated it, for that player; the
+  effects an enemy's action plays come with the action everywhere, effects its code starts by itself only at the owner;
+  enemies made later in the stage (shot, spawned) run in each game alone.
+
+## Moons and kingdoms
+
+`runtime/coop_world.c`. The save has a got flag for each of the game's 1024 moons, the same index in every game. Twice a
+second each game looks for flags that came on and tells the others (`COOP_MSG_MOON`, reliable); they set the moon with
+the game's own `GameDataFile::setGotShine(int)` (counts and the kingdom's list as when collected). A moon of the stage
+that becomes got that way goes away; one this game's Mario is collecting stays his. With "follow the host" off a moon is
+taken over only in the kingdom it was found in.
+
+**Follow the host** (on by default): the host tells everyone its kingdom and stage (`COOP_MSG_WORLD`, every 3 s and
+when it changes). A client in another kingdom goes there as soon as the host is in that kingdom's home stage (where the
+Odyssey lands), with the game's own stage change (`GameDataFunction::tryChangeNextStage`, a `ChangeStageInfo` to the
+stage's start), so loading and saving go as usual. Inside a kingdom everyone goes where they like.
+
+Test aids (environment variables):
+
+- `SMO_PUPPET_TEST=1`: without a session, one puppet copies your own Mario half a second later and 1.5 m to the side.
+  `SMO_PUPPET_COSTUME=<body>,<cap>` dresses it in another costume (e.g. `MarioAloha,MarioAloha`).
+  `SMO_PUPPET_DEBUG=1` prints the puppet's and the player's animation state.
+- `SMO_TEST_GOOMBA=1`: a Goomba made with each stage and kept away; **F6** (or `SMO_TEST_GOOMBA_AT=<frames after the
+  stage began>`) puts it 3 m in front of Mario; in a session the game that does it runs it.
+- `SMO_ENEMY_DEBUG=1`: every 2 s how many enemies this game runs, and each taken over.
+- `SMO_TAG_DEBUG=1`: every 2 s the name tags and where they are on screen (0..1). The frame screenshots
+  (`SMO_SHOT_*`) are taken before the overlay, so they do not show the tags.
+- `SMO_WORLD_DEBUG=1`: the moons and kingdoms told to the others. `SMO_WORLD_MOON_AT=<frames>:<index>` gives this game a
+  moon, `SMO_WORLD_WARP_AT=<frames>:<stage>` sends it to a stage (e.g. `SandWorldHomeStage`); frames count while another
+  player is in the same stage.
+- Tests run silent with `SMO_VOLUME=0`.

@@ -1,0 +1,644 @@
+/* debug_menu.c - PC port: the F1 debug menu and the performance overlay.
+ *
+ * F1 (display.c's window procedure) opens and closes a menu in the top-left corner of the game window. Up / Down pick an
+ * entry, Left / Right change it, Enter runs an action, Esc or F1 closes it; the mouse works as well (click an entry, click
+ * its left or right half to step a value back or forth). While the menu is open the keyboard does not reach the game and
+ * the mouse is not the camera (nnhid.c asks dbg_menu_open); the game itself keeps running.
+ *
+ * The performance overlay (off / FPS / detailed) is drawn in a corner of the window on every frame: frames per second,
+ * frame time (average, worst, 1% low) with a graph of the last 120 frames, draws per frame, shader and pipeline jobs
+ * still being compiled, Vulkan memory and the process's memory.
+ *
+ * Live settings: the overlay, vsync (the swapchain is made again), what a draw does when its shader is not ready yet,
+ * anisotropic filtering (textures made from then on), volume, mouse camera / sensitivity / invert, fullscreen. The
+ * internal resolution scale is written to graphics.ini and applies from the next start. "Save settings" writes everything
+ * to config\graphics.ini and config\controllers.ini so the next start has it too.
+ *
+ * Threads: keys and mouse arrive on the window thread, the picture is made on the render thread (dbg_render, called
+ * by nvn_vk_draw.c's overlay_draw); g_cs guards the shared state.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdarg.h>
+#include <windows.h>
+#include <psapi.h>
+#include "gfx_options.h"
+
+void display_toggle_fullscreen(void);                         /* display.c, window thread */
+void smo_capture_request(void);                               /* nvn_vk_draw.c */
+void nvn_vk_set_present(int present);                         /* nvn_vk.c: 0 clock, 1 vsync, 2 off, 3 mailbox */
+void smo_audio_set_volume(int percent);                       /* smo_audio.c */
+void nnpad_mouse_set(int camera, float sensitivity, int invert);   /* nnpad_sdl.c */
+int nnpad_mouse_camera(void); float nnpad_mouse_sensitivity(void); int nnpad_mouse_invert(void);
+
+static CRITICAL_SECTION g_cs;
+static volatile LONG g_cs_ready;
+static void lock(void) { if (!g_cs_ready) { static volatile LONG once; if (!InterlockedExchange(&once, 1)) { InitializeCriticalSection(&g_cs); g_cs_ready = 1; } else while (!g_cs_ready) Sleep(0); } EnterCriticalSection(&g_cs); }
+static void unlock(void) { LeaveCriticalSection(&g_cs); }
+
+static volatile LONG g_open;            /* the menu is shown */
+static int g_overlay = -1;              /* 0 off, 1 FPS, 2 detailed; -1 = not read from graphics.ini yet */
+static int g_corner;                    /* 0 top left, 1 top right, 2 bottom left, 3 bottom right */
+static int g_sel;                       /* selected entry */
+static int g_volume = -1;               /* percent */
+static char g_note[160];                /* a line under the menu ("Saved", "Applies after a restart") */
+static ULONGLONG g_note_until;
+static volatile LONG g_dirty = 1;       /* the picture must be made again */
+
+/* ---------------------------------------------------------------- frame statistics (render thread) */
+#define NHIST 300
+static double g_hist[NHIST];            /* ms between presented frames, newest at g_hpos - 1 */
+static int g_hpos, g_hcount;
+static LONG64 g_last_tick;
+static double g_fps, g_avg, g_worst, g_low1, g_shown_fps;
+static volatile LONG64 g_shown, g_shown_at;             /* pictures the frame interpolation's presenter showed (dbg_note_shown) */
+static LONG64 g_shown_t0;
+void dbg_note_shown(void) { InterlockedIncrement64(&g_shown); }
+static ULONGLONG g_stat_at;
+
+void dbg_frame_tick(void) {
+    LARGE_INTEGER now, fq;
+    QueryPerformanceCounter(&now); QueryPerformanceFrequency(&fq);
+    if (g_last_tick) {
+        double ms = (double)(now.QuadPart - g_last_tick) * 1000.0 / (double)fq.QuadPart;
+        if (ms > 0 && ms < 2000) { g_hist[g_hpos] = ms; g_hpos = (g_hpos + 1) % NHIST; if (g_hcount < NHIST) g_hcount++; }
+    }
+    g_last_tick = now.QuadPart;
+    ULONGLONG t = GetTickCount64();
+    if (t - g_stat_at >= 250 && g_hcount) {                    /* the numbers change four times a second */
+        g_stat_at = t;
+        int n = g_hcount < 60 ? g_hcount : 60;
+        double sum = 0, worst = 0;
+        for (int i = 0; i < n; i++) { double v = g_hist[(g_hpos - 1 - i + NHIST) % NHIST]; sum += v; if (v > worst) worst = v; }
+        g_avg = sum / n; g_worst = worst; g_fps = g_avg > 0 ? 1000.0 / g_avg : 0;
+        double sorted[NHIST]; int m = g_hcount;                /* 1% low: the frame rate of the slowest 1% of the last 300 frames */
+        for (int i = 0; i < m; i++) sorted[i] = g_hist[i];
+        for (int i = 1; i < m; i++) { double v = sorted[i]; int j = i - 1; while (j >= 0 && sorted[j] < v) { sorted[j + 1] = sorted[j]; j--; } sorted[j + 1] = v; }
+        int k = m / 100 > 0 ? m / 100 : 1; double s1 = 0;
+        for (int i = 0; i < k; i++) s1 += sorted[i];
+        g_low1 = s1 > 0 ? 1000.0 / (s1 / k) : 0;
+        {   LONG64 sh = g_shown;
+            if (g_shown_t0) g_shown_fps = (double)(sh - g_shown_at) * 1000.0 / (double)(t - (ULONGLONG)g_shown_t0);
+            g_shown_at = sh; g_shown_t0 = (LONG64)t;
+        }
+        InterlockedExchange(&g_dirty, 1);
+    }
+}
+
+/* ---------------------------------------------------------------- settings */
+static char g_cfg_dir[MAX_PATH];
+static const char *cfg_path(const char *name, char *out, size_t cap) {
+    if (!g_cfg_dir[0]) {
+        const GfxOptions *go = gfx_options();
+        snprintf(g_cfg_dir, sizeof g_cfg_dir, "%s", go->path);
+        char *s = strrchr(g_cfg_dir, '\\'); if (!s) s = strrchr(g_cfg_dir, '/');
+        if (s) *s = 0; else snprintf(g_cfg_dir, sizeof g_cfg_dir, "..\\config");
+    }
+    snprintf(out, cap, "%s\\%s", g_cfg_dir, name);
+    return out;
+}
+/* key = value in a section ("" = before any section) of an .ini file: replaced in place, or added at the section's end */
+static void ini_set(const char *path, const char *section, const char *key, const char *value) {
+    FILE *f = fopen(path, "rb");
+    char *text = NULL; size_t n = 0;
+    if (f) { fseek(f, 0, SEEK_END); n = (size_t)ftell(f); fseek(f, 0, SEEK_SET); text = malloc(n + 1); n = fread(text, 1, n, f); text[n] = 0; fclose(f); }
+    else { text = calloc(1, 1); }
+    size_t cap = n + 512;
+    char *out = malloc(cap), cur[64] = "";
+    size_t o = 0;
+    int done = 0, in_sect = section[0] == 0, inserted_at_end = 0;
+    char *line = text;
+    #define EMIT(s, len) do { if (o + (len) + 4 > cap) { cap = (cap + (len)) * 2; out = realloc(out, cap); } memcpy(out + o, s, len); o += len; } while (0)
+    char add[200]; int addn = snprintf(add, sizeof add, "%s = %s\r\n", key, value);
+    while (*line) {
+        char *e = strchr(line, '\n'); size_t len = e ? (size_t)(e - line + 1) : strlen(line);
+        char t[512]; size_t tl = len < sizeof t - 1 ? len : sizeof t - 1; memcpy(t, line, tl); t[tl] = 0;
+        char *p = t; while (*p == ' ' || *p == '\t') p++;
+        if (*p == '[') {
+            if (in_sect && !done && section[0]) { EMIT(add, (size_t)addn); done = 1; }
+            char *q = strchr(p, ']'); if (q) *q = 0;
+            snprintf(cur, sizeof cur, "%s", p + 1);
+            in_sect = !_stricmp(cur, section);
+        } else if (in_sect && !done && *p && *p != ';' && *p != '#') {
+            char *eq = strchr(p, '=');
+            if (eq) {
+                char k[64]; size_t kl = (size_t)(eq - p); while (kl && (p[kl - 1] == ' ' || p[kl - 1] == '\t')) kl--;
+                if (kl < sizeof k) { memcpy(k, p, kl); k[kl] = 0; if (!_stricmp(k, key)) { EMIT(add, (size_t)addn); done = 1; line += len; continue; } }
+            }
+        }
+        EMIT(line, len);
+        line += len;
+    }
+    if (!done) {
+        if (section[0] && !in_sect) { char h[80]; int hn = snprintf(h, sizeof h, "\r\n[%s]\r\n", section); EMIT(h, (size_t)hn); }
+        EMIT(add, (size_t)addn); inserted_at_end = 1;
+    }
+    (void)inserted_at_end;
+    #undef EMIT
+    f = fopen(path, "wb");
+    if (f) { fwrite(out, 1, o, f); fclose(f); }
+    free(text); free(out);
+}
+static void ini_get(const char *path, const char *key, char *out, size_t cap) {   /* the first "key = value" of the file (graphics.ini has no sections) */
+    FILE *f = fopen(path, "rb");
+    out[0] = 0;
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        char *p = line; while (*p == ' ' || *p == '\t') p++;
+        if (*p == ';' || *p == '#' || *p == '[') continue;
+        char *eq = strchr(p, '='); if (!eq) continue;
+        char *k = p, *ke = eq; while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
+        if ((size_t)(ke - k) != strlen(key) || _strnicmp(k, key, strlen(key))) continue;
+        char *v = eq + 1; while (*v == ' ' || *v == '\t') v++;
+        size_t vl = strcspn(v, "\r\n;"); while (vl && (v[vl - 1] == ' ' || v[vl - 1] == '\t')) vl--;
+        snprintf(out, cap, "%.*s", (int)vl, v);
+        break;
+    }
+    fclose(f);
+}
+static void settings_init(void) {
+    if (g_overlay >= 0) return;
+    char p[MAX_PATH], v[64];
+    cfg_path("graphics.ini", p, sizeof p);
+    ini_get(p, "performance_overlay", v, sizeof v);
+    g_overlay = !_stricmp(v, "fps") ? 1 : !_stricmp(v, "detailed") ? 2 : 0;
+    if (getenv("SMO_DBG_OPEN") && atoi(getenv("SMO_DBG_OPEN"))) g_open = 1;      /* TEST: the menu open from the start */
+    ini_get(p, "overlay_corner", v, sizeof v);
+    g_corner = !_stricmp(v, "top_right") ? 1 : !_stricmp(v, "bottom_left") ? 2 : !_stricmp(v, "bottom_right") ? 3 : 0;
+    const char *vol = getenv("SMO_VOLUME");
+    g_volume = vol ? atoi(vol) : 100;
+    if (g_volume < 0) g_volume = 0;
+    if (g_volume > 100) g_volume = 100;
+}
+/* PC port: achievement pop-ups. launcher/achievements.py (started with the game by scripts/run.py) appends
+ * "title<TAB>description" lines to <userdata>\achievements\popups.txt; they are taken from there and shown one after the
+ * other for five seconds, centred at the top. graphics.ini achievement_popups = off: taken and dropped. */
+const char *fs_user_root(void);                    /* nnfs.c */
+static struct { char t[160], d[224], h[48]; } g_pop[16];       /* h: the heading ("" = an achievement) */
+static char g_hint[96];                                    /* a line in the corner (the online menu's key on the title screen) */
+static int g_npop, g_pop_on = -1;
+static ULONGLONG g_pop_until, g_pop_polled;
+static void popup_poll(void) {
+    ULONGLONG now = GetTickCount64();
+    if (g_pop_until && now >= g_pop_until) {           /* the shown one is done: the next one */
+        g_pop_until = 0;
+        if (g_npop) { memmove(g_pop, g_pop + 1, sizeof g_pop[0] * (size_t)(g_npop - 1)); g_npop--; }
+        InterlockedExchange(&g_dirty, 1);
+    }
+    if (g_npop && !g_pop_until) { g_pop_until = now + 5000; InterlockedExchange(&g_dirty, 1); }
+    if (now - g_pop_polled < 500) return;
+    g_pop_polled = now;
+    if (g_pop_on < 0) { char p[MAX_PATH], v[16]; cfg_path("graphics.ini", p, sizeof p); ini_get(p, "achievement_popups", v, sizeof v); g_pop_on = _stricmp(v, "off") != 0; }
+    char q[MAX_PATH], r[MAX_PATH];
+    snprintf(q, sizeof q, "%s\\achievements\\popups.txt", fs_user_root());
+    snprintf(r, sizeof r, "%s\\achievements\\popups.reading", fs_user_root());
+    if (GetFileAttributesA(q) == INVALID_FILE_ATTRIBUTES || !MoveFileExA(q, r, MOVEFILE_REPLACE_EXISTING)) return;
+    FILE *f = fopen(r, "rb");
+    char line[512];
+    while (f && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *tab = strchr(line, '\t');
+        if (tab) *tab = 0;
+        { void coop_save_popup(const char *title, const char *text); if (line[0]) coop_save_popup(line, tab ? tab + 1 : ""); }   /* coop_save.c: the host's go to everyone */
+        if (!line[0] || !g_pop_on || g_npop >= 16) continue;
+        snprintf(g_pop[g_npop].t, sizeof g_pop[0].t, "%s", line);
+        snprintf(g_pop[g_npop].d, sizeof g_pop[0].d, "%s", tab ? tab + 1 : "");
+        g_pop[g_npop].h[0] = 0;
+        g_npop++;
+    }
+    if (f) fclose(f);
+    DeleteFileA(r);
+}
+static void textu(HDC dc, int x, int y, COLORREF c, const char *utf8) {      /* UTF-8 text (umlauts of the pop-ups) */
+    WCHAR w[256];
+    int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, 256);
+    SetTextColor(dc, c); if (n > 1) TextOutW(dc, x, y, w, n - 1);
+}
+static void note(const char *s) { snprintf(g_note, sizeof g_note, "%s", s); g_note_until = GetTickCount64() + 3500; InterlockedExchange(&g_dirty, 1); }
+
+static GfxOptions *opts(void) { return (GfxOptions *)gfx_options(); }     /* a static struct in gfx_options.c: changed in place */
+static const char *const k_overlay[] = {"Off", "FPS", "Detailed"};
+static const char *const k_corner[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
+static const char *const k_vsync[] = {"Clock (lowest latency)", "On", "Off", "Mailbox"};
+static const char *const k_wait[] = {"Wait (correct picture)", "Skip (no stutter)"};
+static const int k_aniso[] = {0, 2, 4, 8, 16};
+static const float k_scale[] = {0.25f, 0.5f, 0.75f, 1.0f};
+static const char *const k_unf[] = {"Keep running", "Pause game", "Run muted"};
+
+enum { E_OVERLAY, E_CORNER, E_VSYNC, E_WAIT, E_ANISO, E_SCALE, E_VOLUME, E_UNF, E_MCAM, E_MSENS, E_MINV, E_FULL, E_SHOT, E_SAVE, E_CLOSE, E_COUNT };
+static const char *const k_label[E_COUNT] = {"Performance overlay", "Overlay position", "VSync", "Missing shader", "Anisotropic filtering",
+    "Resolution scale", "Volume", "When in background", "Mouse camera", "Mouse sensitivity", "Invert mouse Y", "Toggle fullscreen (F11)", "Screenshot (F12)",
+    "Save settings", "Close"};
+static const char *const k_group[E_COUNT] = {"PERFORMANCE", NULL, "GRAPHICS", NULL, NULL, NULL, "AUDIO & INPUT", NULL, NULL, NULL, NULL, "TOOLS", NULL, NULL, NULL};
+
+static int idx_of_aniso(int a) { for (int i = 0; i < 5; i++) if (k_aniso[i] == a) return i; return 0; }
+static int idx_of_scale(float s) { int b = 3; for (int i = 0; i < 4; i++) if (fabsf(k_scale[i] - s) < 0.01f) b = i; return b; }
+static void value_text(int e, char *out, size_t cap) {
+    const GfxOptions *go = gfx_options();
+    switch (e) {
+    case E_OVERLAY: snprintf(out, cap, "%s", k_overlay[g_overlay]); break;
+    case E_CORNER: snprintf(out, cap, "%s", k_corner[g_corner]); break;
+    case E_VSYNC: snprintf(out, cap, "%s", k_vsync[go->present & 3]); break;
+    case E_WAIT: snprintf(out, cap, "%s", k_wait[go->shader_skip ? 1 : 0]); break;
+    case E_ANISO: if (go->aniso) snprintf(out, cap, "%dx", go->aniso); else snprintf(out, cap, "Game default"); break;
+    case E_SCALE: snprintf(out, cap, "%d%%  (restart)", (int)(go->scale * 100 + 0.5f)); break;
+    case E_VOLUME: snprintf(out, cap, "%d%%", g_volume); break;
+    case E_UNF: snprintf(out, cap, "%s", k_unf[go->unfocused % 3]); break;
+    case E_MCAM: snprintf(out, cap, "%s", nnpad_mouse_camera() ? "On" : "Off"); break;
+    case E_MSENS: snprintf(out, cap, "%.1f", nnpad_mouse_sensitivity()); break;
+    case E_MINV: snprintf(out, cap, "%s", nnpad_mouse_invert() ? "On" : "Off"); break;
+    default: out[0] = 0;
+    }
+}
+static void change(int e, int dir) {      /* window thread */
+    GfxOptions *go = opts();
+    switch (e) {
+    case E_OVERLAY: g_overlay = (g_overlay + 3 + dir) % 3; break;
+    case E_CORNER: g_corner = (g_corner + 4 + dir) % 4; break;
+    case E_VSYNC: go->present = (go->present + 4 + dir) & 3; nvn_vk_set_present(go->present); break;
+    case E_WAIT: go->shader_skip = !go->shader_skip; break;
+    case E_ANISO: { int i = idx_of_aniso(go->aniso); i = (i + 5 + dir) % 5; go->aniso = k_aniso[i]; note("Applies to textures loaded from now on"); break; }
+    case E_SCALE: { int i = idx_of_scale(go->scale); i += dir; if (i < 0) i = 0; if (i > 3) i = 3; go->scale = k_scale[i]; note("Resolution scale: saved, applies after a restart"); {
+        char p[MAX_PATH], v[16]; snprintf(v, sizeof v, "%.2f", go->scale); ini_set(cfg_path("graphics.ini", p, sizeof p), "", "resolution_scale", v); } break; }
+    case E_VOLUME: g_volume += dir * 10; if (g_volume < 0) g_volume = 0; if (g_volume > 100) g_volume = 100; smo_audio_set_volume(g_volume); break;
+    case E_UNF: go->unfocused = (go->unfocused + 3 + dir) % 3; break;
+    case E_MCAM: nnpad_mouse_set(!nnpad_mouse_camera(), nnpad_mouse_sensitivity(), nnpad_mouse_invert()); break;
+    case E_MSENS: { float s = nnpad_mouse_sensitivity() + 0.1f * (float)dir; if (s < 0.1f) s = 0.1f; if (s > 5.0f) s = 5.0f; nnpad_mouse_set(nnpad_mouse_camera(), s, nnpad_mouse_invert()); break; }
+    case E_MINV: nnpad_mouse_set(nnpad_mouse_camera(), nnpad_mouse_sensitivity(), !nnpad_mouse_invert()); break;
+    default: break;
+    }
+    InterlockedExchange(&g_dirty, 1);
+}
+static void save_all(void) {
+    const GfxOptions *go = gfx_options();
+    char p[MAX_PATH], v[32];
+    static const char *const vs[4] = {"clock", "on", "off", "mailbox"}, *const ov[3] = {"off", "fps", "detailed"}, *const cn[4] = {"top_left", "top_right", "bottom_left", "bottom_right"};
+    cfg_path("graphics.ini", p, sizeof p);
+    ini_set(p, "", "vsync", vs[go->present & 3]);
+    ini_set(p, "", "shader_wait", go->shader_skip ? "skip" : "hold");
+    ini_set(p, "", "unfocused", go->unfocused == 1 ? "pause" : go->unfocused == 2 ? "run_muted" : "run");
+    if (go->aniso) snprintf(v, sizeof v, "%d", go->aniso); else snprintf(v, sizeof v, "game");
+    ini_set(p, "", "anisotropic_filtering", v);
+    snprintf(v, sizeof v, "%.2f", go->scale); ini_set(p, "", "resolution_scale", v);
+    ini_set(p, "", "performance_overlay", ov[g_overlay]);
+    ini_set(p, "", "overlay_corner", cn[g_corner]);
+    cfg_path("controllers.ini", p, sizeof p);
+    ini_set(p, "mouse", "camera", nnpad_mouse_camera() ? "on" : "off");
+    snprintf(v, sizeof v, "%.1f", nnpad_mouse_sensitivity()); ini_set(p, "mouse", "sensitivity", v);
+    ini_set(p, "mouse", "invert_y", nnpad_mouse_invert() ? "on" : "off");
+    note("Saved to config\\graphics.ini and controllers.ini");
+}
+static void activate(int e) {             /* window thread */
+    switch (e) {
+    case E_FULL: display_toggle_fullscreen(); break;
+    case E_SHOT: smo_capture_request(); note("Screenshot saved to the album folder"); break;
+    case E_SAVE: save_all(); break;
+    case E_CLOSE: InterlockedExchange(&g_open, 0); break;
+    default: change(e, 1); break;
+    }
+    InterlockedExchange(&g_dirty, 1);
+}
+
+/* ---------------------------------------------------------------- input (window thread) */
+/* PC port: the key overview (controllers.ini [hotkeys] keys_overlay, F3): every binding of the keyboard, the shortcuts
+ * and the buttons of a converted Switch code mod (exefs.c, keybinds.ini). Shown while the menu is closed. */
+static volatile LONG g_keys;
+int nnpad_kb_vk(int idx);
+int nnpad_hotkey_vk(int which);
+int exefs_keybind_lines(const char **out, int max);
+static const char *const k_key_label[26] = {"Jump / confirm (A)", "Back (B)", "Cap (X)", "Cap throw (Y)", "Left stick press", "Right stick press",
+    "Camera behind (L)", "R", "Crouch / roll (ZL)", "Crouch (ZR)", "Pause (+)", "Map (-)", "D-pad left", "D-pad up", "D-pad right",
+    "D-pad down", "Move left", "Move forward", "Move right", "Move back", "Camera left", "Camera up", "Camera right", "Camera down",
+    "Shake (motion)", "Spin throw"};
+static void vk_name(int vk, char *out, size_t cap) {
+    if (!vk) { snprintf(out, cap, "-"); return; }
+    switch (vk) {
+    case VK_LBUTTON: snprintf(out, cap, "Left mouse"); return;
+    case VK_RBUTTON: snprintf(out, cap, "Right mouse"); return;
+    case VK_MBUTTON: snprintf(out, cap, "Middle mouse"); return;
+    case VK_XBUTTON1: snprintf(out, cap, "Mouse 4"); return;
+    case VK_XBUTTON2: snprintf(out, cap, "Mouse 5"); return;
+    }
+    static const struct { int vk; const char *n; } en[] = {        /* English, as the rest of the overlay (GetKeyNameText follows the keyboard's language) */
+        {VK_SPACE, "Space"}, {VK_SHIFT, "Shift"}, {VK_LSHIFT, "Left Shift"}, {VK_RSHIFT, "Right Shift"}, {VK_CONTROL, "Ctrl"},
+        {VK_LCONTROL, "Left Ctrl"}, {VK_RCONTROL, "Right Ctrl"}, {VK_MENU, "Alt"}, {VK_TAB, "Tab"}, {VK_ESCAPE, "Esc"},
+        {VK_RETURN, "Enter"}, {VK_BACK, "Backspace"}, {VK_LEFT, "Left"}, {VK_RIGHT, "Right"}, {VK_UP, "Up"}, {VK_DOWN, "Down"},
+        {VK_INSERT, "Insert"}, {VK_DELETE, "Delete"}, {VK_HOME, "Home"}, {VK_END, "End"}, {VK_PRIOR, "Page Up"}, {VK_NEXT, "Page Down"},
+        {VK_CAPITAL, "Caps Lock"},
+    };
+    for (size_t i = 0; i < sizeof en / sizeof en[0]; i++) if (en[i].vk == vk) { snprintf(out, cap, "%s", en[i].n); return; }
+    if (vk >= VK_F1 && vk <= VK_F24) { snprintf(out, cap, "F%d", vk - VK_F1 + 1); return; }
+    UINT sc = MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC);
+    LONG l = (LONG)(sc << 16);
+    if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN || vk == VK_INSERT || vk == VK_DELETE || vk == VK_HOME ||
+        vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT || vk == VK_RCONTROL || vk == VK_RMENU || vk == VK_DIVIDE) l |= 1 << 24;
+    if (!sc || !GetKeyNameTextA(l, out, (int)cap)) snprintf(out, cap, "0x%02x", vk);
+}
+int dbg_menu_open(void) { return g_open; }
+void dbg_toggle_keys(void) { InterlockedExchange(&g_keys, !g_keys); InterlockedExchange(&g_dirty, 1); }      /* console.c */
+void dbg_set_overlay(int mode) { settings_init(); g_overlay = mode; InterlockedExchange(&g_dirty, 1); }
+double dbg_current_fps(void) { return g_shown_fps > 1 ? g_shown_fps : g_fps; }
+int dbg_overlay_mode(void) { settings_init(); return g_overlay; }
+static RECT g_item_rc[E_COUNT];           /* client coordinates of each entry, from the last picture */
+static RECT g_panel_rc;
+int dbg_on_key(int vk) {
+    settings_init();
+    {   int nnpad_hotkey_vk(int which); int hk = nnpad_hotkey_vk(1);         /* controllers.ini [hotkeys] debug_menu (F1 by default) */
+        if (hk && vk == hk) { InterlockedExchange(&g_open, !g_open); InterlockedExchange(&g_dirty, 1); return 1; }
+        int ck = nnpad_hotkey_vk(3);                                         /* console (F9): console.c */
+        if (ck && vk == ck) { void console_toggle(void); console_toggle(); return 1; }
+        int kk = nnpad_hotkey_vk(2);                                         /* keys_overlay (F3) */
+        if (kk && vk == kk) { InterlockedExchange(&g_keys, !g_keys); InterlockedExchange(&g_dirty, 1); return 1; } }
+    if (!g_open) return 0;
+    lock();
+    switch (vk) {
+    case VK_UP: g_sel = (g_sel + E_COUNT - 1) % E_COUNT; break;
+    case VK_DOWN: g_sel = (g_sel + 1) % E_COUNT; break;
+    case VK_LEFT: if (g_sel < E_FULL) change(g_sel, -1); break;
+    case VK_RIGHT: if (g_sel < E_FULL) change(g_sel, 1); break;
+    case VK_RETURN: case VK_SPACE: activate(g_sel); break;
+    case VK_ESCAPE: InterlockedExchange(&g_open, 0); break;
+    default: unlock(); return 0;      /* other keys (F11, F12, ...) go on as usual */
+    }
+    InterlockedExchange(&g_dirty, 1);
+    unlock();
+    return 1;
+}
+int dbg_on_mouse(int msg, int x, int y) {
+    if (!g_open) return 0;
+    POINT pt = {x, y};
+    if (!PtInRect(&g_panel_rc, pt)) return 0;
+    lock();
+    for (int e = 0; e < E_COUNT; e++) {
+        if (!PtInRect(&g_item_rc[e], pt)) continue;
+        if (msg == WM_MOUSEMOVE) { if (g_sel != e) { g_sel = e; InterlockedExchange(&g_dirty, 1); } }
+        else if (msg == WM_LBUTTONDOWN) {
+            g_sel = e;
+            if (e < E_FULL) { int mid = (g_item_rc[e].left + g_item_rc[e].right) / 2; change(e, x < mid + (g_item_rc[e].right - g_item_rc[e].left) / 6 && x > mid ? -1 : 1); }
+            else activate(e);
+        } else if (msg == WM_RBUTTONDOWN && e < E_FULL) { g_sel = e; change(e, -1); }
+        break;
+    }
+    unlock();
+    return 1;
+}
+
+/* ---------------------------------------------------------------- the picture (render thread) */
+typedef struct { long long draws, jobs, vk_mem_mb; int width, height; } DbgInfo;
+static void fill(HDC dc, int x, int y, int w, int h, COLORREF c) { RECT r = {x, y, x + w, y + h}; HBRUSH b = CreateSolidBrush(c); FillRect(dc, &r, b); DeleteObject(b); }
+static void text(HDC dc, int x, int y, COLORREF c, const char *fmt, ...) {
+    char buf[256]; va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    SetTextColor(dc, c); TextOutA(dc, x, y, buf, (int)strlen(buf));
+}
+static void graph(HDC dc, int x, int y, int w, int h) {
+    fill(dc, x, y, w, h, RGB(24, 28, 52));
+    HPEN line16 = CreatePen(PS_DOT, 1, RGB(80, 90, 140));
+    HGDIOBJ old = SelectObject(dc, line16);
+    int y16 = y + h - (int)(16.67 / 50.0 * h), y33 = y + h - (int)(33.3 / 50.0 * h);
+    MoveToEx(dc, x, y16, NULL); LineTo(dc, x + w, y16);
+    MoveToEx(dc, x, y33, NULL); LineTo(dc, x + w, y33);
+    int n = g_hcount < 120 ? g_hcount : 120;
+    for (int i = 0; i < n; i++) {
+        double v = g_hist[(g_hpos - n + i + NHIST) % NHIST];
+        int bh = (int)(v / 50.0 * h); if (bh > h) bh = h; if (bh < 1) bh = 1;
+        int bx = x + w - (n - i) * w / 120;
+        COLORREF c = v < 18.0 ? RGB(110, 220, 150) : v < 34.0 ? RGB(246, 185, 59) : RGB(235, 80, 90);
+        fill(dc, bx, y + h - bh, w / 120 > 1 ? w / 120 : 1, bh, c);
+    }
+    SelectObject(dc, old); DeleteObject(line16);
+}
+/* Makes the picture into bgra (at most maxw x maxh); *w / *h get its size, *x / *y where it goes in the window (client
+ * pixels). Returns 0 when nothing is to be shown. */
+int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, const DbgInfo *in, int *w, int *h, int *x, int *y) {
+    settings_init();
+    int open = g_open, mode = g_overlay, keys = g_keys && !g_open;
+    int pop = !open && !keys && g_pop_until && g_npop;          /* an achievement pop-up: instead of the overlay for five seconds */
+    int hint = !open && !keys && !pop && !mode && g_hint[0];
+    if (pop) mode = 0;
+    if (!open && !mode && !keys && !pop && !hint) return 0;
+    const char *modl[24]; int nmod = keys ? exefs_keybind_lines(modl, 24) : 0;
+    if (g_note_until && GetTickCount64() > g_note_until) { g_note_until = 0; g_note[0] = 0; }
+    double k = win_h / 1080.0; if (k < 0.7) k = 0.7; if (k > 2.0) k = 2.0;
+    int fs = (int)(17 * k), lh = (int)(23 * k), pad = (int)(12 * k);
+    int pw, ph;
+    if (open) {                     /* the same steps as the drawing below: title, FPS line, graph, three lines, four group heads, the entries, note, hint */
+        int groups = 0; for (int e = 0; e < E_COUNT; e++) if (k_group[e]) groups++;
+        pw = (int)(470 * k);
+        ph = pad + (lh + (int)(4 * k)) * 2 + (int)(60 * k) + lh * (3 + (gfx_options()->interp ? 1 : 0)) + groups * (lh + (int)(6 * k)) + lh * E_COUNT + (g_note[0] ? lh + (int)(4 * k) : 0) + lh * 2 + pad;
+    }
+    else if (pop) { pw = (int)(460 * k); ph = pad * 2 + lh * 3 + (int)(6 * k); }
+    else if (keys) { pw = (int)(640 * k); ph = pad * 2 + lh * (2 + 13 + 1 + 3 + (nmod ? 1 + (nmod + 1) / 2 : 0)) + (int)(20 * k); }
+    else if (hint) { pw = (int)(330 * k); ph = pad * 2 + lh; }
+    else if (mode == 1) { pw = (int)(190 * k); ph = pad * 2 + lh; }
+    else { pw = (int)(440 * k); ph = pad * 2 + lh * (5 + (gfx_options()->interp ? 1 : 0)) + (int)(56 * k); }
+    if (pw > maxw) pw = maxw;
+    if (ph > maxh) ph = maxh;
+    BITMAPINFO bi; void *bits = NULL;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = pw; bi.bmiHeader.biHeight = -ph; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bm = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
+    if (!bm) { if (dc) DeleteDC(dc); return 0; }
+    HGDIOBJ oldbm = SelectObject(dc, bm);
+    HFONT f = CreateFontA(-fs, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+    HFONT fb = CreateFontA(-(int)(fs * 1.15), 0, 0, 0, FW_HEAVY, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+    HGDIOBJ oldf = SelectObject(dc, f);
+    SetBkMode(dc, TRANSPARENT);
+    fill(dc, 0, 0, pw, ph, RGB(20, 22, 48));
+    fill(dc, 0, 0, pw, (int)(3 * k) > 1 ? (int)(3 * k) : 1, RGB(246, 185, 59));
+    COLORREF white = RGB(245, 240, 228), dim = RGB(170, 175, 205), gold = RGB(246, 185, 59), green = RGB(110, 220, 150), red = RGB(235, 90, 100);
+    COLORREF fpsc = g_fps >= 57 ? green : g_fps >= 45 ? gold : red;
+    int cy = pad;
+    if (hint) {
+        fill(dc, 0, 0, (int)(6 * k), ph, gold);
+        textu(dc, pad + (int)(8 * k), cy, white, g_hint);
+    } else if (pop) {
+        fill(dc, 0, 0, (int)(6 * k), ph, gold);
+        SelectObject(dc, f); textu(dc, pad + (int)(8 * k), cy, gold, g_pop[0].h[0] ? g_pop[0].h : "ACHIEVEMENT UNLOCKED"); cy += lh + (int)(2 * k);
+        SelectObject(dc, fb); textu(dc, pad + (int)(8 * k), cy, white, g_pop[0].t); cy += lh + (int)(4 * k);
+        SelectObject(dc, f); textu(dc, pad + (int)(8 * k), cy, dim, g_pop[0].d);
+    } else if (keys) {
+        SelectObject(dc, fb); text(dc, pad, cy, gold, "KEYS"); SelectObject(dc, f);
+        {   char hn[32]; vk_name(nnpad_hotkey_vk(2), hn, sizeof hn); text(dc, pw - pad - (int)(160 * k), cy + (int)(2 * k), dim, "%s closes", hn); }
+        cy += lh + (int)(6 * k);
+        int colw = (pw - 2 * pad) / 2, y0 = cy;
+        for (int i = 0; i < 26; i++) {
+            char kn[40]; vk_name(nnpad_kb_vk(i), kn, sizeof kn);
+            int cx = pad + (i / 13) * colw, ry = y0 + (i % 13) * lh;
+            text(dc, cx, ry, white, "%s", k_key_label[i]);
+            text(dc, cx + (int)(colw * 0.58), ry, green, "%s", kn);
+        }
+        cy = y0 + 13 * lh + (int)(8 * k);
+        text(dc, pad, cy, gold, "SHORTCUTS"); cy += lh;
+        {   static const char *const hl[4] = {"amiibo menu", "Debug menu", "This overview", "Console"};
+            for (int i = 0; i < 4; i++) { char kn[40]; vk_name(nnpad_hotkey_vk(i), kn, sizeof kn); int cx = pad + (i / 2) * colw, ry = cy + (i % 2) * lh;
+                text(dc, cx, ry, white, "%s", hl[i]); text(dc, cx + (int)(colw * 0.58), ry, green, "%s", kn); }
+            cy += 2 * lh; }
+        text(dc, pad, cy, dim, "F11 fullscreen   F12 screenshot   Alt frees the mouse"); cy += lh;
+        if (nmod) {
+            cy += (int)(6 * k); text(dc, pad, cy, gold, "MOD BUTTONS (keybinds.ini, launcher: Controls)"); cy += lh;
+            for (int i = 0; i < nmod; i++) text(dc, pad + (i & 1) * colw, cy + (i / 2) * lh, white, "%s", modl[i]);
+        }
+    } else if (!open && mode == 1) {
+        SelectObject(dc, fb); text(dc, pad, cy, fpsc, "%.0f FPS", g_shown_fps > 1 ? g_shown_fps : g_fps);
+        SelectObject(dc, f); text(dc, pad + (int)(80 * k), cy + (int)(2 * k), dim, g_shown_fps > 1 ? "game %.0f" : "%.2f ms", g_shown_fps > 1 ? g_fps : g_avg);
+    } else {
+        if (open) { SelectObject(dc, fb); text(dc, pad, cy, gold, "DEBUG MENU"); SelectObject(dc, f); text(dc, pw - pad - (int)(130 * k), cy + (int)(2 * k), dim, "Esc close"); cy += lh + (int)(4 * k); }
+        SelectObject(dc, fb); text(dc, pad, cy, g_shown_fps > 1 ? green : fpsc, "%.0f FPS", g_shown_fps > 1 ? g_shown_fps : g_fps);
+        SelectObject(dc, f);
+        if (g_shown_fps > 1) text(dc, pad + (int)(90 * k), cy + (int)(2 * k), white, "game %.0f fps   %.2f ms   1%% low %.0f", g_fps, g_avg, g_low1);
+        else text(dc, pad + (int)(90 * k), cy + (int)(2 * k), white, "%.2f ms   worst %.1f   1%% low %.0f", g_avg, g_worst, g_low1);
+        cy += lh + (int)(4 * k);
+        graph(dc, pad, cy, pw - 2 * pad, (int)(52 * k)); cy += (int)(60 * k);
+        PROCESS_MEMORY_COUNTERS_EX pm; memset(&pm, 0, sizeof pm); pm.cb = sizeof pm;
+        K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm);
+        text(dc, pad, cy, dim, "Draws %lld   Shader jobs %lld", in->draws, in->jobs); cy += lh;
+        text(dc, pad, cy, dim, "RAM %llu MB   VRAM %lld MB", (unsigned long long)(pm.WorkingSetSize >> 20), in->vk_mem_mb); cy += lh;
+        {   int interp = gfx_options()->interp, mult = gfx_options()->interp_mult;
+            if (interp) { text(dc, pad, cy, dim, "Frame generation %s%s", mult ? "x" : "display", mult ? (const char *[]){"", "", "2", "3", "4", "5", "6"}[mult < 7 ? mult : 2] : ""); cy += lh; }
+        }
+        text(dc, pad, cy, dim, "%dx%d   scale %d%%   vsync %s", in->width, in->height, (int)(gfx_options()->scale * 100 + .5f), (gfx_options()->present & 3) == 1 ? "on" : (gfx_options()->present & 3) == 2 ? "off" : (gfx_options()->present & 3) == 3 ? "mailbox" : "clock");
+        cy += lh;
+        if (open) {
+            int ox = 0, oy = 0;   /* where the panel will go: needed for the mouse rectangles */
+            ox = pad; oy = pad;
+            lock();
+            for (int e = 0; e < E_COUNT; e++) {
+                if (k_group[e]) { cy += (int)(6 * k); text(dc, pad, cy, gold, "%s", k_group[e]); cy += lh; }
+                RECT r = {pad / 2, cy - (int)(2 * k), pw - pad / 2, cy + lh - (int)(2 * k)};
+                if (e == g_sel) { fill(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, RGB(52, 58, 110)); fill(dc, r.left, r.top, (int)(4 * k), r.bottom - r.top, gold); }
+                text(dc, pad + (int)(6 * k), cy, white, "%s", k_label[e]);
+                char v[64]; value_text(e, v, sizeof v);
+                if (v[0]) {
+                    SIZE sz; GetTextExtentPoint32A(dc, v, (int)strlen(v), &sz);
+                    int vx = pw - pad - sz.cx - (e == g_sel ? (int)(18 * k) : 0);
+                    if (e == g_sel) { text(dc, vx - (int)(16 * k), cy, gold, "<"); text(dc, pw - pad - (int)(10 * k), cy, gold, ">"); }
+                    text(dc, vx, cy, e == g_sel ? gold : green, "%s", v);
+                }
+                g_item_rc[e].left = ox + r.left; g_item_rc[e].top = oy + r.top; g_item_rc[e].right = ox + r.right; g_item_rc[e].bottom = oy + r.bottom;
+                cy += lh;
+            }
+            g_panel_rc.left = ox; g_panel_rc.top = oy; g_panel_rc.right = ox + pw; g_panel_rc.bottom = oy + ph;
+            unlock();
+            if (g_note[0]) { cy += (int)(4 * k); text(dc, pad, cy, gold, "%s", g_note); }
+            cy += lh;
+            text(dc, pad, cy, dim, "Up/Down select   Left/Right change   Enter run");
+        }
+    }
+    GdiFlush();
+    int stride = pw * 4;
+    for (int yy = 0; yy < ph; yy++) { unsigned char *s = (unsigned char *)bits + (size_t)yy * stride, *d = bgra + (size_t)yy * stride; for (int i = 0; i < pw; i++) { d[i * 4] = s[i * 4]; d[i * 4 + 1] = s[i * 4 + 1]; d[i * 4 + 2] = s[i * 4 + 2]; d[i * 4 + 3] = 255; } }
+    SelectObject(dc, oldf); SelectObject(dc, oldbm);
+    DeleteObject(f); DeleteObject(fb); DeleteObject(bm); DeleteDC(dc);
+    int m = (int)(14 * k);
+    *w = pw; *h = ph;
+    if (open) { *x = m; *y = m; }               /* the menu always top left (the mouse rectangles above assume it) */
+    else if (keys) { *x = (win_w - pw) / 2; *y = (win_h - ph) / 2; }
+    else if (pop) { *x = (win_w - pw) / 2; *y = m * 2; }
+    else { *x = (g_corner & 1) ? win_w - pw - m : m; *y = (g_corner & 2) ? win_h - ph - m : m; }
+    if (open) { OffsetRect(&g_panel_rc, m - pad, m - pad); for (int e = 0; e < E_COUNT; e++) OffsetRect(&g_item_rc[e], m - pad, m - pad); }
+    {   /* TEST: SMO_DBG_DUMP=<file.bmp> writes the picture once, after 40 pictures (about 10 s) */
+        static int dumped; static long frames; const char *dp = getenv("SMO_DBG_DUMP");
+        const char *dw = getenv("SMO_DBG_DUMP_WHAT");                 /* "popup": only a picture with an achievement pop-up counts */
+        if (dp && !dumped && (!dw || _stricmp(dw, "popup") || pop) && ++frames > (dw ? 3 : 40)) {
+            FILE *df = fopen(dp, "wb");
+            if (df) {
+                unsigned int sz = (unsigned int)(pw * ph * 4), hdr[13] = {0}; unsigned short bmk = 0x4d42;
+                hdr[0] = 54 + sz; hdr[2] = 54; hdr[3] = 40; hdr[4] = (unsigned int)pw; hdr[5] = (unsigned int)-ph; hdr[6] = 1u | (32u << 16); hdr[8] = sz;
+                fwrite(&bmk, 2, 1, df); fwrite(hdr, 4, 13, df); fwrite(bgra, 1, sz, df); fclose(df); dumped = 1;
+            }
+        }
+    }
+    InterlockedExchange(&g_dirty, 0);
+    return 1;
+}
+/* nvn_vk_draw.c: a player's name tag (UTF-8) into bgra (rows of maxw pixels, premultiplied alpha): white letters with a
+ * dark rim and a soft shadow, nothing around them; *w / *h the part used */
+static void tag_mask(HDC dc, const WCHAR *wt, int n, int x, int y, int pw, int ph, const unsigned char *bits, unsigned char *out) {
+    RECT r = {0, 0, pw, ph};
+    FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
+    SetTextColor(dc, RGB(255, 255, 255)); TextOutW(dc, x, y, wt, n);
+    GdiFlush();
+    for (int i = 0; i < pw * ph; i++) out[i] = bits[i * 4 + 1];             /* grey: any channel */
+}
+int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int win_h, int *w, int *h) {
+    double k = win_h / 1080.0; if (k < 0.6) k = 0.6; if (k > 2.5) k = 2.5;
+    int fs = (int)(30 * k), rim = (int)(3 * k) > 1 ? (int)(3 * k) : 2, pad = rim + (int)(4 * k);
+    WCHAR wt[64];
+    int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wt, 64) - 1;
+    if (n <= 0) return 0;
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc) return 0;
+    /* a round, heavy face as the game's own lettering; the first one Windows has */
+    static const char *const faces[] = {"Arial Rounded MT Bold", "Nunito Black", "Segoe UI Black", "Arial Black"};
+    HFONT f = NULL;
+    for (int i = 0; i < 4 && !f; i++) {
+        HFONT t = CreateFontA(-fs, 0, 0, 0, FW_HEAVY, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, faces[i]);
+        HGDIOBJ o = SelectObject(dc, t); char got[64] = {0}; GetTextFaceA(dc, sizeof got, got); SelectObject(dc, o);
+        if (!_stricmp(got, faces[i]) || i == 3) f = t; else DeleteObject(t);
+    }
+    HGDIOBJ oldf = SelectObject(dc, f);
+    SIZE sz; GetTextExtentPoint32W(dc, wt, n, &sz);
+    int pw = sz.cx + 2 * pad, ph = sz.cy + 2 * pad;
+    if (pw > maxw) pw = maxw;
+    if (ph > maxh) ph = maxh;
+    BITMAPINFO bi; void *bits = NULL;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = pw; bi.bmiHeader.biHeight = -ph; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    HBITMAP bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    unsigned char *text = malloc((size_t)pw * ph), *edge = malloc((size_t)pw * ph);
+    if (!bm || !text || !edge) { free(text); free(edge); if (bm) DeleteObject(bm); SelectObject(dc, oldf); DeleteObject(f); DeleteDC(dc); return 0; }
+    HGDIOBJ oldbm = SelectObject(dc, bm);
+    SetBkMode(dc, TRANSPARENT);
+    tag_mask(dc, wt, n, pad, pad, pw, ph, bits, text);
+    /* the rim: the letters grown by rim pixels (the largest cover within a disc), the shadow one rim lower */
+    for (int y = 0; y < ph; y++)
+        for (int x = 0; x < pw; x++) {
+            int m = 0;
+            for (int dy = -rim; dy <= rim; dy++) {
+                int yy = y + dy - rim / 2; if (yy < 0 || yy >= ph) continue;
+                for (int dx = -rim; dx <= rim; dx++) {
+                    if (dx * dx + dy * dy > rim * rim + rim) continue;
+                    int xx = x + dx; if (xx < 0 || xx >= pw) continue;
+                    int v = text[yy * pw + xx]; if (v > m) m = v;
+                }
+            }
+            edge[y * pw + x] = (unsigned char)m;
+        }
+    for (int y = 0; y < ph; y++)
+        for (int x = 0; x < pw; x++) {
+            float t = text[y * pw + x] / 255.0f, e = edge[y * pw + x] / 255.0f * 0.85f;
+            float al = t + e * (1 - t);                     /* white letters over a dark rim */
+            float col = t * 1.0f + e * (1 - t) * 0.08f;     /* premultiplied */
+            unsigned char *p = bgra + ((size_t)y * maxw + x) * 4;
+            p[0] = p[1] = p[2] = (unsigned char)(col * 255 + 0.5f); p[3] = (unsigned char)(al * 255 + 0.5f);
+            p[0] = (unsigned char)(col * 255 * 0.98f + 0.5f);   /* a touch warm, as the game's white */
+        }
+    free(text); free(edge);
+    SelectObject(dc, oldbm); DeleteObject(bm); SelectObject(dc, oldf); DeleteObject(f); DeleteDC(dc);
+    *w = pw; *h = ph;
+    return 1;
+}
+int dbg_dirty(void) { return g_dirty; }
+int dbg_visible(void) { settings_init(); popup_poll(); return g_open || g_overlay || g_keys || (g_pop_until && g_npop) || g_hint[0]; }
+/* coop.c / smo_online.c: a pop-up of the session (someone joined, left, ...): five seconds, as an achievement's */
+void dbg_toast(const char *heading, const char *title, const char *text) {
+    lock();
+    if (g_npop < 16) {
+        snprintf(g_pop[g_npop].h, sizeof g_pop[0].h, "%s", heading ? heading : "");
+        snprintf(g_pop[g_npop].t, sizeof g_pop[0].t, "%s", title ? title : "");
+        snprintf(g_pop[g_npop].d, sizeof g_pop[0].d, "%s", text ? text : "");
+        g_npop++;
+    }
+    unlock();
+    InterlockedExchange(&g_dirty, 1);
+}
+/* smo_online.c: the line in the corner while the title screen is shown; NULL or "" hides it */
+void dbg_hint(const char *text) {
+    if (!strcmp(g_hint, text ? text : "")) return;
+    snprintf(g_hint, sizeof g_hint, "%s", text ? text : "");
+    InterlockedExchange(&g_dirty, 1);
+}

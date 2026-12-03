@@ -1,0 +1,10 @@
+{
+  "id": "stage-logger",
+  "name": "Stage Logger",
+  "version": "1.0.0",
+  "author": "SMO PC modding examples",
+  "license": "MIT",
+  "description": "Shows the name of every stage that starts, logs play time and holds B while F8 is held. Example of hooks, on_frame and on_input.",
+  "tags": ["Quality of life", "Example"],
+  "api": 1
+}

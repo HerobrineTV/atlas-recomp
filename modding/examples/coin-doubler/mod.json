@@ -1,0 +1,10 @@
+{
+  "id": "coin-doubler",
+  "name": "Coin Doubler",
+  "version": "1.0.0",
+  "author": "SMO PC modding examples",
+  "license": "MIT",
+  "description": "Every coin counts twice. Example of a code mod that hooks a game function and changes its argument.",
+  "tags": ["Gameplay", "Example"],
+  "api": 1
+}

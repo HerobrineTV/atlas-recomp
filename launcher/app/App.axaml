@@ -1,0 +1,157 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="AtlasRecomp.App"
+             RequestedThemeVariant="Dark">
+  <!-- The travel look of the launcher: navy night-sky panels, red and gold like luggage tags, cream postcards. -->
+  <Application.Resources>
+    <Color x:Key="SystemAccentColor">#F6B93B</Color>
+    <Color x:Key="SystemAccentColorDark1">#E0A42C</Color>
+    <Color x:Key="SystemAccentColorLight1">#FFD77A</Color>
+    <SolidColorBrush x:Key="Red" Color="#D7263D"/>
+    <SolidColorBrush x:Key="Gold" Color="#F6B93B"/>
+    <SolidColorBrush x:Key="Gold2" Color="#FFD77A"/>
+    <SolidColorBrush x:Key="GoldInk" Color="#4A2700"/>
+    <SolidColorBrush x:Key="Navy" Color="#1B1F45"/>
+    <SolidColorBrush x:Key="Ink" Color="#FDF7EA"/>
+    <SolidColorBrush x:Key="Muted" Color="#B8FDF7EA"/>
+    <SolidColorBrush x:Key="Panel" Color="#D21B1F45"/>
+    <SolidColorBrush x:Key="Panel2" Color="#E0262C63"/>
+    <SolidColorBrush x:Key="Line" Color="#47F6B93B"/>
+    <SolidColorBrush x:Key="LineSoft" Color="#1FFFFFFF"/>
+    <SolidColorBrush x:Key="Good" Color="#7FE0A8"/>
+    <SolidColorBrush x:Key="Warn" Color="#FFCF6B"/>
+    <SolidColorBrush x:Key="Bad" Color="#FF9A9A"/>
+    <SolidColorBrush x:Key="Cream" Color="#FFF4DC"/>
+    <SolidColorBrush x:Key="PaperInk" Color="#3A2A1A"/>
+  </Application.Resources>
+  <Application.Styles>
+    <FluentTheme/>
+
+    <Style Selector="Window">
+      <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI, Inter"/>
+      <Setter Property="FontSize" Value="14.5"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    </Style>
+
+    <!-- text -->
+    <Style Selector="TextBlock.muted"><Setter Property="Foreground" Value="{StaticResource Muted}"/></Style>
+    <Style Selector="TextBlock.small"><Setter Property="FontSize" Value="12.5"/></Style>
+    <Style Selector="TextBlock.h1"><Setter Property="FontSize" Value="30"/><Setter Property="FontWeight" Value="Bold"/></Style>
+    <Style Selector="TextBlock.h2"><Setter Property="FontSize" Value="24"/><Setter Property="FontWeight" Value="Bold"/></Style>
+    <Style Selector="TextBlock.h3"><Setter Property="FontSize" Value="17"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <Style Selector="TextBlock.group">
+      <Setter Property="FontSize" Value="12.5"/><Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="Foreground" Value="{StaticResource Gold}"/><Setter Property="LetterSpacing" Value="1.2"/>
+    </Style>
+    <Style Selector="TextBlock.legal"><Setter Property="FontSize" Value="12"/><Setter Property="Opacity" Value="0.8"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+    <Style Selector="TextBlock.good"><Setter Property="Foreground" Value="{StaticResource Good}"/></Style>
+    <Style Selector="TextBlock.bad"><Setter Property="Foreground" Value="{StaticResource Bad}"/></Style>
+    <Style Selector="TextBlock.warn"><Setter Property="Foreground" Value="{StaticResource Warn}"/></Style>
+
+    <!-- panels -->
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="{StaticResource Panel}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="16"/>
+      <Setter Property="Padding" Value="16"/>
+    </Style>
+    <Style Selector="Border.postcard">
+      <Setter Property="Background" Value="{StaticResource Cream}"/>
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Padding" Value="18,14"/>
+      <Setter Property="BoxShadow" Value="0 10 26 0 #66000000"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Border.postcard TextBlock"><Setter Property="Foreground" Value="{StaticResource PaperInk}"/></Style>
+    <Style Selector="Border.tag">
+      <Setter Property="CornerRadius" Value="8"/><Setter Property="Padding" Value="8,2"/>
+      <Setter Property="Background" Value="#26FFFFFF"/><Setter Property="Margin" Value="0,0,6,4"/>
+    </Style>
+    <Style Selector="Border.tag TextBlock"><Setter Property="FontSize" Value="12"/></Style>
+    <Style Selector="Border.tag.good"><Setter Property="Background" Value="#337FE0A8"/></Style>
+    <Style Selector="Border.tag.warn"><Setter Property="Background" Value="#33FFCF6B"/></Style>
+    <Style Selector="Border.tag.bad"><Setter Property="Background" Value="#33FF9A9A"/></Style>
+    <Style Selector="Border.row"><Setter Property="Padding" Value="4,10"/><Setter Property="BorderBrush" Value="{StaticResource LineSoft}"/><Setter Property="BorderThickness" Value="0,0,0,1"/></Style>
+    <Style Selector="Border.changed"><Setter Property="Background" Value="#22F6B93B"/></Style>
+
+    <!-- buttons: common -->
+    <Style Selector="Button">
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    </Style>
+    <!-- top bar tabs -->
+    <Style Selector="Button.tab">
+      <Setter Property="Background" Value="Transparent"/><Setter Property="Padding" Value="14,7"/>
+      <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="2,0"/>
+    </Style>
+    <Style Selector="Button.tab:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#26FFFFFF"/><Setter Property="Foreground" Value="{StaticResource Ink}"/></Style>
+    <!-- controller / keyboard focus: a white frame on the control itself (the default adorner is drawn in the wrong place) -->
+    <Style Selector="Button"><Setter Property="FocusAdorner" Value="{x:Null}"/></Style>
+    <Style Selector="ComboBox"><Setter Property="FocusAdorner" Value="{x:Null}"/></Style>
+    <Style Selector="ToggleSwitch"><Setter Property="FocusAdorner" Value="{x:Null}"/></Style>
+    <Style Selector="Slider"><Setter Property="FocusAdorner" Value="{x:Null}"/></Style>
+    <Style Selector="Button:focus-visible /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="BorderBrush" Value="White"/><Setter Property="BorderThickness" Value="2"/></Style>
+    <Style Selector="ComboBox:focus-visible /template/ Border#Background"><Setter Property="BorderBrush" Value="White"/><Setter Property="BorderThickness" Value="2"/></Style>
+    <Style Selector="ToggleSwitch:focus-visible /template/ Border#OuterBorder"><Setter Property="BorderBrush" Value="White"/><Setter Property="BorderThickness" Value="2"/></Style>
+    <Style Selector="Slider:focus-visible /template/ Thumb"><Setter Property="BorderBrush" Value="White"/><Setter Property="BorderThickness" Value="2"/></Style>
+    <Style Selector="Button.tab.active"><Setter Property="Background" Value="{StaticResource Gold}"/><Setter Property="Foreground" Value="{StaticResource GoldInk}"/></Style>
+    <Style Selector="Button.tab.active:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{StaticResource Gold2}"/><Setter Property="Foreground" Value="{StaticResource GoldInk}"/></Style>
+    <!-- gold action button -->
+    <Style Selector="Button.gold">
+      <Setter Property="Background" Value="{StaticResource Gold}"/><Setter Property="Foreground" Value="{StaticResource GoldInk}"/>
+      <Setter Property="FontWeight" Value="Bold"/><Setter Property="Padding" Value="16,8"/>
+    </Style>
+    <Style Selector="Button.gold:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{StaticResource Gold2}"/><Setter Property="Foreground" Value="{StaticResource GoldInk}"/></Style>
+    <Style Selector="Button.gold:disabled /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#55F6B93B"/><Setter Property="Foreground" Value="#994A2700"/></Style>
+    <!-- glass button -->
+    <Style Selector="Button.glass">
+      <Setter Property="Background" Value="#1FFFFFFF"/><Setter Property="BorderBrush" Value="{StaticResource LineSoft}"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="12,6"/>
+    </Style>
+    <Style Selector="Button.glass:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#38FFFFFF"/><Setter Property="Foreground" Value="{StaticResource Ink}"/></Style>
+    <!-- text link button -->
+    <Style Selector="Button.link"><Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{StaticResource Gold}"/><Setter Property="Padding" Value="8,4"/></Style>
+    <Style Selector="Button.link:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#1AFFFFFF"/><Setter Property="Foreground" Value="{StaticResource Gold2}"/></Style>
+    <!-- segmented choice -->
+    <Style Selector="Button.seg">
+      <Setter Property="Background" Value="#1AFFFFFF"/><Setter Property="Padding" Value="12,6"/><Setter Property="Margin" Value="0,0,4,0"/>
+      <Setter Property="CornerRadius" Value="9"/>
+    </Style>
+    <Style Selector="Button.seg:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#33FFFFFF"/><Setter Property="Foreground" Value="{StaticResource Ink}"/></Style>
+    <Style Selector="Button.seg.active"><Setter Property="Background" Value="{StaticResource Gold}"/><Setter Property="Foreground" Value="{StaticResource GoldInk}"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <Style Selector="Button.seg.active:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{StaticResource Gold2}"/><Setter Property="Foreground" Value="{StaticResource GoldInk}"/></Style>
+    <!-- the big play button -->
+    <Style Selector="Button.play">
+      <Setter Property="Background" Value="{StaticResource Red}"/><Setter Property="Foreground" Value="White"/>
+      <Setter Property="CornerRadius" Value="40"/><Setter Property="Padding" Value="10,10,34,10"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Gold}"/><Setter Property="BorderThickness" Value="3"/>
+    </Style>
+    <Style Selector="Button.play:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#E8394F"/><Setter Property="Foreground" Value="White"/><Setter Property="BorderBrush" Value="{StaticResource Gold2}"/></Style>
+    <Style Selector="Button.play.running"><Setter Property="Background" Value="#2E7D5B"/></Style>
+    <Style Selector="Button.play.running:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#2E7D5B"/></Style>
+    <Style Selector="Button.play:disabled /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#665A5A6A"/><Setter Property="Foreground" Value="#AAFFFFFF"/></Style>
+    <!-- a key binding -->
+    <Style Selector="Button.keycap">
+      <Setter Property="Background" Value="#F2FFF4DC"/><Setter Property="Foreground" Value="{StaticResource PaperInk}"/>
+      <Setter Property="FontWeight" Value="Bold"/><Setter Property="MinWidth" Value="110"/><Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="BorderBrush" Value="#B39A7A50"/><Setter Property="BorderThickness" Value="0,0,0,3"/><Setter Property="Padding" Value="10,5"/>
+    </Style>
+    <Style Selector="Button.keycap:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="White"/><Setter Property="Foreground" Value="{StaticResource PaperInk}"/></Style>
+    <Style Selector="Button.keycap.listen"><Setter Property="Background" Value="{StaticResource Gold}"/></Style>
+    <Style Selector="Button.keycap.listen:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{StaticResource Gold2}"/></Style>
+    <!-- side navigation (docs, settings) -->
+    <Style Selector="Button.side">
+      <Setter Property="Background" Value="Transparent"/><Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/><Setter Property="Padding" Value="12,8"/><Setter Property="Margin" Value="0,1"/>
+    </Style>
+    <Style Selector="Button.side:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#22FFFFFF"/><Setter Property="Foreground" Value="{StaticResource Ink}"/></Style>
+    <Style Selector="Button.side.active"><Setter Property="Background" Value="#33F6B93B"/><Setter Property="Foreground" Value="{StaticResource Gold2}"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+
+    <!-- inputs on the dark panels -->
+    <Style Selector="TextBox"><Setter Property="Background" Value="#33000000"/><Setter Property="CornerRadius" Value="9"/></Style>
+    <Style Selector="ComboBox"><Setter Property="Background" Value="#33000000"/><Setter Property="CornerRadius" Value="9"/><Setter Property="MinWidth" Value="150"/></Style>
+    <Style Selector="ScrollViewer"><Setter Property="AllowAutoHide" Value="True"/></Style>
+  </Application.Styles>
+</Application>

@@ -1,0 +1,85 @@
+# The firewall: nothing derived from the game or from the console's software is ever committed.
+# Everything below is produced on your PC from your own dump.
+
+# everything scripts/setup.py produces from your dump, and tools you put in deps/
+/build/
+/deps/
+/dump/
+/work/
+/cache/
+/userdata*/
+
+# dumps, keys, firmware
+*.nsp
+*.xci
+*.nca
+*.nso
+*.nro
+*.elf
+*.npdm
+*.nacp
+*.tik
+*.cert
+*.keys
+prod.keys
+title.keys
+
+# game files and archives
+*.bin
+*.sarc
+*.szs
+*.bfres
+*.bntx
+*.bnsh
+*.bfsha
+*.pack
+
+# lifted (recompiled) code and everything built from it
+gen*/
+*.obj
+*.o
+*.lib
+*.dll
+!/third_party/steamworks/win64/steam_api64.dll
+*.exe
+*.pdb
+*.map
+*.spv
+
+# function lists carry addresses and names derived from the dump (and the decompilation, when given)
+functions*.tsv
+functions*.json
+
+# captures, sound and logs of runs
+*.bmp
+*.png
+*.wav
+*.log
+
+# reference repositories are cloned next to this one, never inside it
+/ref/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# PC port: the launcher's own data (settings, play time, save backups, the window's browser profile) and the installed mods
+/launcher/data/
+/mods/
+# built code mods (modding/build_mod.cmd makes them)
+/modding/examples/*/plugin.dll
+/modding/examples/*/plugin.lib
+/modding/examples/*/plugin.exp
+__pycache__/
+# the launcher's own pictures (made for this project, not game data)
+!/launcher/web/img/*.png
+
+# your local paths (dump, keys, SDKs): local.example.cmd is the template
+/local.cmd
+!/launcher/web/img/keycaps/
+!/launcher/web/img/keycaps/*.png
+# the launcher window (launcher/app, Avalonia): build output; "Atlas Recomp.exe" in the root is made by launcher/app/publish.cmd
+/launcher/app/bin/
+/launcher/app/obj/
+/launcher/app/publish/

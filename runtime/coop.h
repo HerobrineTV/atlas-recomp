@@ -1,0 +1,151 @@
+/* coop.h - PC port: multiplayer sessions (docs/MULTIPLAYER.md).
+ *
+ * Layers:
+ *   coop_net.c  the transports: Steam (lobbies, invites, SteamNetworkingMessages; steam_api64.dll loaded at run time,
+ *               nothing of the Steamworks SDK is needed to build) and plain UDP (two games on one PC or a LAN, for
+ *               tests and for playing without Steam). Both deliver whole messages between players named by a 64-bit id.
+ *   coop.c      the session: who is in it, the host's settings and game mode, the handshake that keeps different game or
+ *               protocol versions apart, keep-alive, and the console commands (`coop ...`).
+ * Later stages plug in through the message type ranges below (save transfer, player state, world sync, mode events).
+ *
+ * The game mode is part of the session from the start: the first one is the co-op playthrough; hide and seek and
+ * others use the same players, roles and settings and add their own messages in COOP_MSG_MODE_FIRST.. */
+#ifndef COOP_H
+#define COOP_H
+#include <stdint.h>
+
+#define COOP_MAX_PLAYERS 8
+#define COOP_NAME_MAX    32
+
+/* ---- message types (the header's `type`); each range belongs to one stage / part */
+enum {
+    COOP_MSG_HELLO = 1,          /* client -> host: name, game id, protocol */
+    COOP_MSG_WELCOME,            /* host -> client: your index, the settings, the players */
+    COOP_MSG_REJECT,             /* host -> client: why not (text) */
+    COOP_MSG_PLAYERS,            /* host -> all: the player list changed */
+    COOP_MSG_SETTINGS,           /* host -> all: mode and settings changed */
+    COOP_MSG_PING,               /* both ways, every second: keep-alive and round trip */
+    COOP_MSG_PONG,
+    COOP_MSG_BYE,                /* leaving (host: the session ends) */
+    COOP_MSG_CHAT,               /* text to everyone (the host relays) */
+    COOP_MSG_SAVE_FIRST   = 0x100,   /* stage 2: the host's save file and achievements */
+    COOP_MSG_PLAYER_FIRST = 0x200,   /* stage 3: each player's Mario, cap and capture */
+    COOP_MSG_PLAYER_STATE = 0x200,   /*   30 a second, unreliable (also when the host passes it on) */
+    COOP_MSG_ENEMY_STATE,            /*   the enemies a game runs, 20 a second, unreliable (coop_enemy.c) */
+    COOP_MSG_ENEMY_OWNERS,           /*   which game runs which enemy of the stage */
+    COOP_MSG_ENEMY_CLAIM,            /*   a game took an enemy over (its Mario hit it) */
+    COOP_MSG_WORLD_FIRST  = 0x300,   /* stage 4: stage / kingdom changes, moons, world state */
+    COOP_MSG_MOON         = 0x300,   /*   a moon a player got (coop_world.c), reliable */
+    COOP_MSG_WORLD,                  /*   host: its kingdom and stage, for "follow the host" */
+    COOP_MSG_MODE_FIRST   = 0x400,   /* game-mode events (hide and seek: roles, tagged, round timer, ...) */
+};
+
+/* ---- game modes */
+enum {
+    COOP_MODE_COOP = 0,          /* the story together: one save, everyone in the same world */
+    COOP_MODE_HIDE_AND_SEEK,     /* prepared: seekers find hiders; found hiders become seekers */
+    COOP_MODE_TAG,               /* prepared: one is "it" and passes it on by touch */
+    COOP_MODE_FREEROAM,          /* prepared: everyone anywhere, no shared progress */
+    COOP_MODE_COUNT
+};
+const char *coop_mode_name(int mode);
+int coop_mode_available(int mode);   /* 1 once the mode is implemented */
+
+/* Player roles (modes use them; the co-op playthrough has only PLAYER). */
+enum { COOP_ROLE_PLAYER = 0, COOP_ROLE_HIDER, COOP_ROLE_SEEKER, COOP_ROLE_IT, COOP_ROLE_SPECTATOR };
+
+/* The host's settings, sent to everyone (COOP_MSG_WELCOME / COOP_MSG_SETTINGS). Fixed layout, little endian. */
+#pragma pack(push, 1)
+typedef struct {
+    uint8_t  mode;               /* COOP_MODE_* */
+    uint8_t  follow_host_world;  /* 1: when the host changes kingdom, everyone follows; 0: everyone travels alone, and
+                                    moons are only shared between players in the same kingdom */
+    uint8_t  max_players;
+    uint8_t  pvp;                /* players can bump / capture each other (modes) */
+    uint16_t hns_hide_seconds;   /* hide and seek: time to hide */
+    uint16_t hns_round_seconds;  /* hide and seek: round length (0 = until everyone is found) */
+    uint8_t  hns_seekers;        /* hide and seek: seekers at the start */
+    uint8_t  reserved[23];
+} CoopSettings;
+
+typedef struct {
+    uint64_t id;                 /* Steam id, or a random id over UDP */
+    char     name[COOP_NAME_MAX];
+    uint8_t  index;              /* 0 = host */
+    uint8_t  role;               /* COOP_ROLE_* */
+    uint16_t ping_ms;
+    uint32_t reserved;
+} CoopPlayer;
+#pragma pack(pop)
+
+/* ---- the session (coop.c) */
+void coop_init(void);                        /* boot: the console commands work from here on; nothing is opened */
+int  coop_active(void);                      /* in a session (hosting or joined) */
+int  coop_is_host(void);                     /* 1 when not in a session, or hosting */
+const CoopSettings *coop_settings(void);
+int  coop_players(CoopPlayer *out, int max); /* a copy of the list */
+void coop_command(const char *args);         /* the console's `coop ...` */
+/* Later stages: a message of their range to one player (to = 0: everyone; the host relays for clients). */
+int  coop_send(uint64_t to, int type, const void *data, uint32_t size, int reliable);
+typedef void (*CoopHandler)(uint64_t from, int type, const uint8_t *data, uint32_t size);
+/* coop_save.c (stage 2): the session's events it acts on, and its work on the network thread */
+enum { COOP_EV_PLAYER_NEW = 1 /* host: someone joined */, COOP_EV_JOINED /* client: in the host's game */, COOP_EV_ENDED };
+void coop_save_event(int ev, uint64_t who);
+void coop_save_tick(void);
+void coop_save_install(void);                /* boot: restores a backup left by a crash, hooks the game's save code */
+int  coop_save_backup_active(void);          /* a client's own save is backed up and not restored yet */
+void coop_save_popup(const char *title, const char *text);   /* host: an achievement pop-up for everyone */
+void coop_set_handler(int first_type, CoopHandler h);   /* the handler of the range starting at first_type */
+uint64_t coop_save_holder(void);            /* the game's GameDataHolder (0 before the game made it) */
+/* coop_player.c (stage 3): the other players' Marios in your stage */
+void coop_player_install(void);              /* boot: hooks the player's code */
+void coop_player_forget(uint64_t who);       /* someone left (0: the session ended) */
+
+/* ---- the transports (coop_net.c), used by coop.c only */
+enum { NET_NONE = 0, NET_STEAM, NET_UDP };
+typedef void (*NetRecv)(uint64_t from, const uint8_t *data, uint32_t size);
+typedef void (*NetEvent)(int ev, uint64_t who, const char *text);
+enum { NET_EV_HOSTING = 1, NET_EV_JOINED, NET_EV_LEFT, NET_EV_PEER_GONE, NET_EV_ERROR, NET_EV_JOIN_REQUEST, NET_EV_INFO };
+int      net_open(int kind, NetRecv recv, NetEvent ev);     /* 0 = not possible (the reason is printed) */
+void     net_close(void);
+int      net_kind(void);
+uint64_t net_self(void);
+const char *net_self_name(void);
+const char *net_peer_name(uint64_t id);      /* Steam persona name, or "" */
+int      net_host(const char *how);           /* steam: "friends" | "public" | "private"; udp: port */
+int      net_join(const char *where);         /* steam: lobby id (decimal); udp: host:port */
+int      net_list(void);                      /* steam: our public lobbies (printed) */
+int      net_invite(void);                    /* steam: the overlay's invite dialog */
+int      net_send(uint64_t to, const void *data, uint32_t size, int reliable);
+void     net_set_lobby_data(const char *key, const char *value);
+void     net_shutdown(void);                  /* the process ends: Steam shut down */
+void     net_poll(void);                      /* callbacks and received messages; from coop.c's thread */
+uint64_t net_lobby(void);
+void     net_set_version_key(const char *v);  /* the lobby filter's version value */
+int      net_steam_ready(void);               /* Steam started (or could be started now) */
+
+/* ---- the server browser: games one can join (coop_net.c gathers them, smo_online.c shows them) */
+enum { GAME_INVITE = 0, GAME_FRIEND, GAME_PUBLIC, GAME_LAN };
+typedef struct {
+    int kind;                    /* GAME_*: an invitation, a friend's game (also friends-only lobbies), a public lobby, a LAN game */
+    uint64_t lobby;              /* Steam lobby */
+    char addr[48];               /* LAN: address:port */
+    char host[48];               /* the host's name (UTF-8) */
+    int mode, players, max, pw;  /* pw: a password is asked */
+    uint32_t seen;               /* GetTickCount of the last news of it */
+} CoopGame;
+void net_browse_start(void);                  /* (again) ask Steam for lobbies, friends' games; listen for LAN games */
+int  net_browse(CoopGame *out, int max);      /* what is known now, invitations first */
+void net_browse_poll(void);                   /* coop.c's thread */
+void net_lan_beacon(const char *host, int mode, int players, int max, int pw, int port);   /* a LAN host: once a second */
+
+/* ---- for the online menu (coop.c) */
+enum { COOP_LOBBY_FRIENDS = 0, COOP_LOBBY_PUBLIC, COOP_LOBBY_PRIVATE, COOP_LOBBY_LAN };
+int  coop_host_game(int lobby_type, const char *password, int max_players, int mode, int follow);
+int  coop_join_game(const CoopGame *g, const char *password);
+void coop_leave(void);
+int  coop_invite(void);
+int  coop_state(void);                        /* 0 idle, 1 opening, 2 hosting, 3 joining, 4 joined */
+const char *coop_note(uint32_t *when);        /* the last message of the session for the player (and its GetTickCount) */
+
+#endif

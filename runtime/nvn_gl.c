@@ -41,7 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
-#include <GL/gl.h>
+#include <gl/gl.h>  /* the Windows SDK spells the folder gl (matters on Linux) */
 #include "runtime.h"
 #include "hostrt.h"
 #include "mx_translate.h"

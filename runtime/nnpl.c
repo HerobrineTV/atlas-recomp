@@ -45,12 +45,28 @@ static void load_font(unsigned type) {
         if (!g_fonts[type].data) {                        /* close4: a console always has its system fonts; "loaded, size 0" was a made-up state */
             /* Without the firmware's fonts (only the game files were given) a font of Windows stands in: the game draws
              * its texts and button icons with its own fonts (checked: title, menus, Cascade Kingdom look the same), the
-             * system fonts are a fallback it loads at start. SMO_FONTS_STRICT=1 stops instead, as before. */
+             * system fonts are a fallback it loads at start. SMO_FONTS_STRICT=1 stops instead, as before.
+             * Under Wine (Linux) the prefix has no Arial: a Linux font is read through Wine's drive Z: (Liberation
+             * Sans has Arial's metrics; DejaVu Sans is on nearly every system). */
+            static const char *const linux_fonts[] = {
+                "Z:\\usr\\share\\fonts\\truetype\\liberation\\LiberationSans-Regular.ttf",      /* Debian, Ubuntu */
+                "Z:\\usr\\share\\fonts\\liberation-sans\\LiberationSans-Regular.ttf",           /* Fedora */
+                "Z:\\usr\\share\\fonts\\liberation-sans-fonts\\LiberationSans-Regular.ttf",
+                "Z:\\usr\\share\\fonts\\TTF\\LiberationSans-Regular.ttf",                       /* Arch, SteamOS */
+                "Z:\\usr\\share\\fonts\\truetype\\dejavu\\DejaVuSans.ttf",
+                "Z:\\usr\\share\\fonts\\dejavu-sans-fonts\\DejaVuSans.ttf",
+                "Z:\\usr\\share\\fonts\\TTF\\DejaVuSans.ttf",
+            };
             const char *strict = getenv("SMO_FONTS_STRICT");
             char win[MAX_PATH];
-            UINT n = GetWindowsDirectoryA(win, MAX_PATH - 20);
-            snprintf(win + (n < MAX_PATH - 20 ? n : 0), 20, "\\Fonts\\arial.ttf");
-            FILE *w = (strict && atoi(strict)) ? NULL : fopen(win, "rb");
+            FILE *w = NULL;
+            for (int k = -2; k < (int)(sizeof linux_fonts / sizeof *linux_fonts) && !w && !(strict && atoi(strict)); k++) {
+                if (k < 0) {
+                    UINT n = GetWindowsDirectoryA(win, MAX_PATH - 20);
+                    snprintf(win + (n < MAX_PATH - 20 ? n : 0), 20, k == -2 ? "\\Fonts\\arial.ttf" : "\\Fonts\\segoeui.ttf");
+                } else snprintf(win, sizeof win, "%s", linux_fonts[k]);
+                w = fopen(win, "rb");
+            }
             if (w) {
                 fseek(w, 0, SEEK_END);
                 long size = ftell(w);

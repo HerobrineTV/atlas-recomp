@@ -25,7 +25,7 @@ public partial class MainWindow
 {
     DispatcherTimer? padTimer;
     IntPtr sdlGamepad;
-    bool sdlOk, xinputOk = true;
+    bool sdlOk, xinputOk = OperatingSystem.IsWindows();      // XInput is Windows only
     readonly bool[] padHeld = new bool[8];
     readonly long[] padNext = new long[8];
 
@@ -45,7 +45,10 @@ public partial class MainWindow
             var dll = new[] { Path.Combine(Repo, "build", "bin", "SDL3.dll") }
                 .Concat(Directory.Exists(Path.Combine(Repo, "deps")) ? Directory.GetDirectories(Path.Combine(Repo, "deps"), "SDL3-*").Select(d => Path.Combine(d, "lib", "x64", "SDL3.dll")) : [])
                 .FirstOrDefault(File.Exists);
-            if (dll == null || !NativeLibrary.TryLoad(dll, out var h)) return false;
+            IntPtr h = IntPtr.Zero;
+            if (dll != null ? !NativeLibrary.TryLoad(dll, out h)
+                : OperatingSystem.IsWindows() || (!NativeLibrary.TryLoad("libSDL3.so.0", out h) && !NativeLibrary.TryLoad("libSDL3.so", out h)))
+                return false;                                           // Linux: the system's SDL3 (package libsdl3 / SDL3)
             Sdl.Bind(h);
             Sdl.SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");      // read it ourselves; only used while we are active
             return Sdl.Init(0x2000 /* SDL_INIT_GAMEPAD */);

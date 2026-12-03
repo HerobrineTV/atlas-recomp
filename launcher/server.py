@@ -37,7 +37,8 @@ CACHE = os.path.join(BUILD, 'cache')
 MODS = os.path.join(REPO, 'mods')
 DATA = os.path.join(HERE, 'data')
 DOCS = os.path.join(REPO, 'docs', 'modding')
-PY = os.path.join(REPO, '.venv', 'Scripts', 'python.exe')
+PY = os.path.join(REPO, '.venv', 'Scripts', 'python.exe') if os.name == 'nt' else os.path.join(REPO, '.venv', 'bin', 'python')
+NOWIN = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0     # no console window for the tools started (Windows)
 GB_GAME = 6376                       # Super Mario Odyssey on GameBanana
 GB_API = 'https://gamebanana.com/apiv11'
 UA = 'SMO-PC-Launcher/1.0'
@@ -150,9 +151,17 @@ def dir_size(path):
     return n
 
 
+def open_path(path):
+    """A file, folder or web page in what the system opens it with (Explorer / the browser; Linux: xdg-open)."""
+    if os.name == 'nt':
+        os.startfile(path)
+    else:
+        subprocess.Popen(['xdg-open', path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def open_in_explorer(path):
     os.makedirs(path, exist_ok=True)
-    os.startfile(path)
+    open_path(path)
 
 
 # ---------------------------------------------------------------- INI files (in place: comments and order stay)
@@ -681,7 +690,7 @@ def convert_exefs(z, names, dest, progress):
                 shutil.copyfileobj(a, b)
         progress('Converting the Switch code (exefs) for the PC: this takes a minute or two')
         r = subprocess.run([PY, '-I', os.path.join(REPO, 'tools', 'exefs', 'convert.py'), src, dest],
-                           capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                           capture_output=True, text=True, creationflags=NOWIN)
         if r.returncode:
             msg = next((l[len('NOT CONVERTED: '):] for l in r.stdout.splitlines() if l.startswith('NOT CONVERTED: ')), None)
             shutil.rmtree(dest, ignore_errors=True)
@@ -826,6 +835,10 @@ class Game:
             exe = os.path.join(BIN, 'smo_native.exe')
             if not os.path.isfile(exe):
                 raise ValueError('The game is not built yet (scripts\\setup.py)')
+            sys.path.insert(0, os.path.join(REPO, 'tools'))
+            import wine                          # Linux: the game runs with Wine / Proton
+            if wine.available():
+                raise ValueError(wine.available())
             s = settings()
             env = dict(os.environ)
             if s.get('vulkan_sdk'):
@@ -890,7 +903,7 @@ class Game:
             if CURRENT_VERSION != BASE_VERSION:
                 cmd += ['--target', CURRENT_VERSION]
             self.proc = subprocess.Popen(cmd,
-                                         cwd=REPO, env=env, creationflags=subprocess.CREATE_NO_WINDOW,
+                                         cwd=REPO, env=env, creationflags=NOWIN, start_new_session=os.name != 'nt',
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.started = time.time()
             threading.Thread(target=self._watch, args=(self.proc, self.started), daemon=True).start()
@@ -904,7 +917,10 @@ class Game:
         jsave(os.path.join(DATA, 'stats.json'), st)
 
     def stop(self):
-        if self.running():
+        if self.running() and os.name != 'nt':        # Linux: run.py and Wine run in a process group of their own
+            import signal
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        elif self.running():
             subprocess.run(['taskkill', '/PID', str(self.proc.pid), '/T', '/F'], capture_output=True)
 
 
@@ -975,7 +991,7 @@ def vcvars():
     vw = os.path.join(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'), 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
     if os.path.isfile(vw):
         r = subprocess.run([vw, '-latest', '-products', '*', '-find', r'VC\Auxiliary\Build\vcvars64.bat'],
-                           capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                           capture_output=True, text=True, creationflags=NOWIN)
         if r.stdout.strip():
             return r.stdout.strip().splitlines()[0]
     return r'C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
@@ -1090,8 +1106,18 @@ def setup_build(path, progress=lambda s, **more: None):
     s['game_files'] = path
     s['setup_asked'] = True
     jsave(os.path.join(DATA, 'settings.json'), s)
-    script = os.path.join(DATA, 'build_game.cmd')
-    with open(script, 'w', encoding='utf-8', newline='') as f:
+    if os.name != 'nt':                 # Linux: tools/toolchain.py sets up clang, xwin and lld for the cross build
+        script = os.path.join(DATA, 'build_game.sh')
+        with open(script, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('#!/bin/sh\ncd "%s" || exit 1\n' % REPO)
+            for v in found:
+                f.write('echo "=== version %s ==="\n' % v)
+                f.write('"%s" -u scripts/setup.py --target %s --decrypted "%s" || exit 1\n' % (PY, v, path))
+        cmdline = ['sh', script]
+    else:
+        script = os.path.join(DATA, 'build_game.cmd')
+        cmdline = ['cmd', '/c', script]
+    with (open(os.devnull, 'w') if os.name != 'nt' else open(script, 'w', encoding='utf-8', newline='')) as f:
         f.write('@echo off\r\ncd /d "%s"\r\n' % REPO)
         # by full path: with NoDefaultCurrentDirectoryInExePath set, cmd does not find a bare "local.cmd"
         f.write('if exist "%s\\local.cmd" call "%s\\local.cmd"\r\n' % (REPO, REPO))
@@ -1104,8 +1130,8 @@ def setup_build(path, progress=lambda s, **more: None):
             f.write('"%s" -u scripts\\setup.py --target %s --decrypted "%s" || exit /b 1\r\n' % (PY, v, path))
     log = os.path.join(DATA, 'build_game.log')
     with open(log, 'w', encoding='utf-8') as lf:
-        p = subprocess.Popen(['cmd', '/c', script], cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             encoding='utf-8', errors='replace', creationflags=subprocess.CREATE_NO_WINDOW)
+        p = subprocess.Popen(cmdline, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             encoding='utf-8', errors='replace', creationflags=NOWIN)
         last = ''
         clock = BuildClock(found)
         lock = threading.Lock()

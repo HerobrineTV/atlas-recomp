@@ -83,3 +83,5 @@ __pycache__/
 /launcher/app/bin/
 /launcher/app/obj/
 /launcher/app/publish/
+/launcher/app/publish-linux/
+/Atlas Recomp

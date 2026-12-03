@@ -31,7 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
-#include <GL/gl.h>
+#include <gl/gl.h>  /* the Windows SDK spells the folder gl (matters on Linux) */
 #include "nvn_c4.h"
 
 /* AArch64 conversions used by the encoder */

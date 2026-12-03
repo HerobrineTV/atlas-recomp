@@ -383,6 +383,7 @@
  "Close the launcher when the game starts": "Launcher schließen, wenn das Spiel startet",
  "Folder with the decrypted game files (ExeFS and RomFS)": "Ordner mit den entschlüsselten Spieldateien (ExeFS und RomFS)",
  "Installieren.cmd sets it up (Python and the build tools); it can run again at any time.": "Installieren.cmd richtet das ein (Python und die Build-Werkzeuge); es kann jederzeit erneut laufen.",
+ "Installieren.sh sets it up (Python and the build tools); it can run again at any time.": "Installieren.sh richtet das ein (Python und die Build-Werkzeuge); es kann jederzeit erneut laufen.",
  "Loading…": "Lädt…",
  "Starting…": "Startet…",
  "Mods come from GameBanana. Mods that replace game files are installed (RomFS: skins, levels, interface, sound). Switch code mods (exefs, Starlight) are converted for the PC when they are installed.": "Mods kommen von GameBanana. Mods, die Spieldateien ersetzen, werden installiert (RomFS: Skins, Level, Oberfläche, Sound). Switch-Code-Mods (exefs, Starlight) werden beim Installieren für den PC umgewandelt.",

@@ -44,9 +44,14 @@ public sealed class Backend : IDisposable
         return null;
     }
 
+    /// <summary>The Python of the repository's .venv (Windows: Scripts\python.exe, Linux: bin/python).</summary>
+    public static string VenvPython(string repo) => OperatingSystem.IsWindows()
+        ? Path.Combine(repo, ".venv", "Scripts", "python.exe")
+        : Path.Combine(repo, ".venv", "bin", "python");
+
     public async Task<bool> StartAsync()
     {
-        string py = Path.Combine(Repo, ".venv", "Scripts", "python.exe");
+        string py = VenvPython(Repo);
         if (!File.Exists(py))
         {
             StartError = "venv";

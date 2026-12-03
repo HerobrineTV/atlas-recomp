@@ -240,7 +240,7 @@ public partial class MainWindow
                       Text("•  " + T("ExeFS – with the files main, sdk and subsdk0")),
                       Text("•  " + T("RomFS – with the folders ObjectData, StageData, SystemData, …"))),
         });
-        var path = new TextBox { Text = s.S("game_files"), Watermark = "D:\\Games\\…" };
+        var path = new TextBox { Text = s.S("game_files"), Watermark = OperatingSystem.IsWindows() ? "D:\\Games\\…" : "~/Games/…" };
         var pick = Btn(T("Browse…"), "glass", async () =>
         {
             var r = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = T("Folder with the decrypted game files (ExeFS and RomFS)"), AllowMultiple = false });

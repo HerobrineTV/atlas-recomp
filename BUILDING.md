@@ -38,6 +38,31 @@ nothing and reads no keys. One script does all of it, in resumable steps:
 
 `scripts\setup.py` checks for each of these first and names what is missing.
 
+## Linux (Wine / Proton)
+
+The game is a Windows program on Linux too: clang 9 cross-compiles it (`--target=x86_64-pc-windows-msvc`) against the
+same Microsoft C runtime and Windows SDK from xwin, LLVM's `lld-link` links it, and it runs with Wine or Proton.
+`tools/toolchain.py` sets this up for every build step, `tools/wine.py` starts the game. This is new and has seen little
+testing: reports are welcome.
+
+- `sh Installieren.sh` (or `scripts/install.sh`) puts everything in `deps/`: LLVM 9.0.0 for Linux (`deps/llvm-9.0.0`;
+  on systems without `libtinfo.so.5` the one from Debian's `libtinfo5` package in `deps/llvm-9.0.0/compat`), xwin's files (with
+  symlinks, for the headers' other spellings), what the build takes from the Vulkan SDK on Windows from its own
+  sources (the headers from Khronos' Vulkan-Headers 1.4.363 in `deps/Vulkan-Headers-1.4.363`; `shaderc_shared.dll` for
+  Windows, Google's shaderc as built by Silk.NET, NuGet `Silk.NET.Shaderc.Native` 2.23.0, in `deps/shaderc/bin`; LunarG's
+  SDK installer does not run under Wine), SDL3 and WebView2. It asks you to accept Microsoft's licence
+  (`ATLAS_ACCEPT_LICENCES=1` if you already have), checks every download's SHA-256, and makes `.venv` with your
+  system's Python 3.10+. Your package manager brings Python (with `venv`), Wine 9+ (or umu-launcher), curl, xz, unzip
+  and a Vulkan driver (Mesa or NVIDIA); `libSDL3` is optional (a controller in the launcher).
+- Building by hand: `.venv/bin/python scripts/setup.py --decrypted <folder with your ExeFS and RomFS>`, as on Windows.
+- The runner: `SMO_WINE` (e.g. `wine`, `umu-run` or a full path), else `umu-run` when it is installed (Proton outside
+  Steam; it fetches GE-Proton on its first start), else `wine`. The prefix: `SMO_WINEPREFIX`, else `WINEPREFIX`, else
+  `~/.local/share/atlas-recomp/prefix`. `python tools/wine.py <program.exe> [args]` runs any Windows program that way.
+- Co-op over Steam needs Proton started by Steam: add `Atlas Recomp` (the launcher) to Steam as a non-Steam game and
+  turn Proton on for it. Plain Wine has no Steam client in its prefix.
+- The launcher for Linux: `launcher/app/publish.sh` (or `publish.cmd linux` on Windows) with the .NET 10 SDK makes
+  `Atlas Recomp`; `tools/dev/pack.py --linux` packs `AtlasRecomp-linux.zip`, which the updater picks on Linux.
+
 ## Your game files
 
 Your own copy of *Super Mario Odyssey*, as decrypted files:
@@ -130,6 +155,10 @@ The launcher does the same on its first start: it asks for the folder and builds
   waiting for an amiibo, → is held for you until it has read it; otherwise hold → yourself (the game's amiibo mode)
   and it reads the one you chose. The key and the buttons are set in `controllers.ini`, section `[hotkeys]` (a file
   written before this section existed keeps working with these defaults).
+- The window's icon is Cappy, read at start from your own game files (`NyImageCap00^w` in
+  `LayoutData/TalkMessageInfo.szs`, `runtime/game_icon.c`): nothing of it is shipped. `SMO_ICON_TEXTURE=<name>` picks
+  another texture of that archive, `SMO_ICON_DUMP=<file.bmp>` saves the icon made. The exe's own icon (Explorer, before
+  the window opens) is Atlas Recomp's, `launcher/web/img/icon.ico`.
 - Translated shaders are cached in `build\cache\vk`. The first run compiles them as the game meets them and is slower;
   later runs reuse them.
 

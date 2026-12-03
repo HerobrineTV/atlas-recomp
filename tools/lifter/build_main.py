@@ -11,7 +11,7 @@ Flags and the bounded-time rule are ssbu-recomp's (tools/lifter/build_opt.py, GP
   3. then the whole file at -O0.
 Only files whose object is missing or older than the source (or funcs.h / runtime headers) are compiled.
 Prints counts, fallbacks and the slowest files; writes build/obj/main/_report.txt. Exit code 1 if any file fails.
-Environment: LLVM_ROOT (default C:/llvm-9.0.0), RECOMP_OPT (-O1), RECOMP_OPTNONE_LINES (20000), RECOMP_TIME_LIMIT (180).
+Environment: LLVM_ROOT (tools/toolchain.py: default C:/llvm-9.0.0, on Linux deps/llvm-9.0.0), RECOMP_OPT (-O1), RECOMP_OPTNONE_LINES (20000), RECOMP_TIME_LIMIT (180).
 """
 import concurrent.futures
 import os
@@ -23,10 +23,12 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, 'tools'))
 import target as T  # noqa: E402  (SMO_TARGET: build/ or build/<update version>/)
+import toolchain as TC  # noqa: E402  (clang 9; on Linux a cross build for Windows)
+TC.use()
 GEN = T.build('lift', 'main')
 OBJ = T.build('obj', 'main')
 RUNTIME = os.path.join(REPO, 'runtime')
-CLANG = os.path.join(os.environ.get('LLVM_ROOT', 'C:/llvm-9.0.0'), 'bin', 'clang.exe')
+CLANG = TC.CLANG
 OPT = os.environ.get('RECOMP_OPT', '-O2')       # PC port: -O2 (upstream measured 20 -> 30-36 fps against -O1)
 EXTRA = ['-ffp-contract=off'] + os.environ.get('RECOMP_ARCH', '-march=znver2').split()      # PC port: built on and for this PC (Zen 2+); RECOMP_ARCH= for a portable build
 OPTNONE_LINES = int(os.environ.get('RECOMP_OPTNONE_LINES', '20000'))
@@ -72,7 +74,10 @@ def run_limited(cmd, limit):
         out, _ = p.communicate(timeout=limit)
         return p.returncode, out.decode('latin-1')[-3000:], time.time() - t
     except subprocess.TimeoutExpired:
-        subprocess.run(['taskkill', '/PID', str(p.pid), '/T', '/F'], capture_output=True)
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/PID', str(p.pid), '/T', '/F'], capture_output=True)
+        else:
+            p.kill()                    # clang has no child processes of its own here (-c, one file)
         p.communicate()
         return None, '', time.time() - t
 
@@ -85,13 +90,13 @@ def compile_file(name):
         hdr, count, lines = optnone_header(src, obj, limit)
         if step and not count:
             continue
-        cmd = [CLANG, '-c', OPT] + EXTRA + BASE_FLAGS + (['-include', hdr] if hdr else []) + [src, '-o', obj]
+        cmd = [CLANG, '-c'] + TC.TARGET + [OPT] + EXTRA + BASE_FLAGS + (['-include', hdr] if hdr else []) + [src, '-o', obj]
         code, out, secs = run_limited(cmd, TIME_LIMIT)
         total += secs
         if code is not None:
             note = ('%d function(s) over %d statements unoptimised (%d statements)' % (count, limit, lines)) if count else ''
             return name, code, out, total, note
-    cmd = [CLANG, '-c', '-O0'] + EXTRA + BASE_FLAGS + [src, '-o', obj]
+    cmd = [CLANG, '-c'] + TC.TARGET + ['-O0'] + EXTRA + BASE_FLAGS + [src, '-o', obj]
     t = time.time()
     r = subprocess.run(cmd, capture_output=True, text=True)
     return name, r.returncode, (r.stdout + r.stderr)[-3000:], total + time.time() - t, \

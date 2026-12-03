@@ -28,30 +28,38 @@ import shutil
 import subprocess
 import sys
 import time
-from ctypes import wintypes
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'tools', 'lifter'))
 sys.path.insert(0, os.path.join(REPO, 'tools'))
 import mapaddr  # noqa: E402
+import wine  # noqa: E402  (on Linux the game runs with Wine / Proton)
+
+if os.name == 'nt':
+    from ctypes import wintypes
 
 PLAYED = ('smo_native.exe', 'smo_user.exe')     # the copies a person plays: a window, sound, no waiting for a place
 
 
-class _MemoryStatus(ctypes.Structure):
-    _fields_ = [('dwLength', wintypes.DWORD), ('dwMemoryLoad', wintypes.DWORD)] + [
-        (n, ctypes.c_ulonglong) for n in ('total_phys', 'avail_phys', 'total_page', 'avail_page', 'total_virtual',
-                                          'avail_virtual', 'avail_extended')]
+def total_memory():
+    if os.name != 'nt':
+        return os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [('dwLength', wintypes.DWORD), ('dwMemoryLoad', wintypes.DWORD)] + [
+            (n, ctypes.c_ulonglong) for n in ('total_phys', 'avail_phys', 'total_page', 'avail_page', 'total_virtual',
+                                              'avail_virtual', 'avail_extended')]
+    m = MemoryStatus()
+    m.dwLength = ctypes.sizeof(m)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+    return m.total_phys
 
 
 def max_games():
     """SMO_MAX_GAMES, or one test game per 12 GB of the PC's memory (at least one)."""
     if os.environ.get('SMO_MAX_GAMES'):
         return max(int(os.environ['SMO_MAX_GAMES']), 0)
-    m = _MemoryStatus()
-    m.dwLength = ctypes.sizeof(m)
-    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
-    return max(int(m.total_phys / 2**30 / 12), 1)
+    return max(int(total_memory() / 2**30 / 12), 1)
 
 
 def take_place(exe_name, poll=2.0, name='Local\\smo_test_game_%d'):
@@ -61,6 +69,23 @@ def take_place(exe_name, poll=2.0, name='Local\\smo_test_game_%d'):
     n = max_games()
     if exe_name.lower() in PLAYED or n == 0:
         return None
+    if os.name != 'nt':                 # Linux: a lock file per place (flock; freed when the process dies)
+        import fcntl
+        import tempfile
+        waited = None
+        while True:
+            for k in range(n):
+                f = open(os.path.join(tempfile.gettempdir(), 'smo_test_game_%d.lock' % k), 'w')
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return f
+                except OSError:
+                    f.close()
+            if waited is None:
+                waited = time.time()
+                print('run.py: %d test games are running (SMO_MAX_GAMES=%d): waiting for one to end' % (n, n))
+                sys.stdout.flush()
+            time.sleep(poll)
     k32 = ctypes.WinDLL('kernel32', use_last_error=True)
     k32.CreateMutexW.restype = wintypes.HANDLE
     k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
@@ -86,7 +111,9 @@ def take_place(exe_name, poll=2.0, name='Local\\smo_test_game_%d'):
 
 
 def release_place(h):
-    if h:
+    if h and os.name != 'nt':
+        h.close()
+    elif h:
         ctypes.windll.kernel32.ReleaseMutex(wintypes.HANDLE(h))
         ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(h))
 
@@ -127,6 +154,10 @@ def main():
         for kv in a.env:
             k, v = kv.split('=', 1)
             env[k] = v
+        env = wine.env(env)
+        missing = wine.available()
+        if missing:
+            raise SystemExit('run.py: ' + missing)
         log = os.path.join(RUN, a.name + '.log')
         if os.path.isfile(log):                                         # the run before stays: <name>.prev.log
             try:
@@ -142,7 +173,7 @@ def main():
             watcher.start()
         with open(log, 'w', encoding='utf-8', errors='replace') as f:
             try:
-                r = subprocess.run([exe, os.path.relpath(T.elf('main'), BIN), str(max(a.seconds, 0))], cwd=BIN, stdout=f,
+                r = subprocess.run(wine.command(exe) + [os.path.relpath(T.elf('main'), BIN), str(max(a.seconds, 0))], cwd=BIN, stdout=f,
                                    stderr=subprocess.STDOUT, env=env,      # 0: no time limit, until the window is closed
                                    timeout=a.timeout or (a.seconds + 120 if a.seconds > 0 else None))
                 code = r.returncode

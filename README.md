@@ -107,7 +107,9 @@ Checked on 1.4.1 so far:
 
 ## Requirements
 
-- Windows 10/11 x64 and a Vulkan 1.3 GPU (developed on NVIDIA; `VK_EXT_graphics_pipeline_library`, `VK_EXT_extended_dynamic_state3`, `VK_EXT_vertex_input_dynamic_state` and `VK_EXT_depth_clip_control` are used).
+- Windows 10/11 x64, or Linux x64 with Wine 9+ or Proton (the game is always built as a Windows program; on Linux it
+  is cross-compiled and runs with Wine: new and not yet tested much, see [`BUILDING.md`](BUILDING.md#linux-wine--proton)),
+  and a Vulkan 1.3 GPU (developed on NVIDIA; `VK_EXT_graphics_pipeline_library`, `VK_EXT_extended_dynamic_state3`, `VK_EXT_vertex_input_dynamic_state` and `VK_EXT_depth_clip_control` are used).
 - Your own *Super Mario Odyssey* 1.0.0 (for 1.4.1 also its update) as decrypted game files: an ExeFS and a RomFS folder. No keys or firmware are needed.
 - [LLVM/clang 9.0.0](https://releases.llvm.org/), Microsoft's C runtime and Windows SDK 10.0.19041 (through [xwin](https://github.com/Jake-Shadle/xwin), about 70 MB, or the Visual Studio 2019 Build Tools), the [Vulkan SDK](https://vulkan.lunarg.com/) 1.4, [SDL3](https://github.com/libsdl-org/SDL) 3.4.18, the [WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2) (for Help in the game window; the WebView2 Runtime is part of Windows 11), Python 3.13.
 
@@ -122,6 +124,11 @@ SDK; its work is done by `launcher/backend.py`). On its first start choose the f
 decrypted game files (an ExeFS and a RomFS folder): the launcher builds the game from them on your PC (once; it takes a
 while) and then starts it. A Windows font stands in for the console's system fonts (the game draws its own texts with
 its own fonts).
+
+**On Linux:** run `sh Installieren.sh` (it checks for Python 3.10+, Wine or umu-run, curl and friends, which come
+from your package manager, and fetches the rest like the Windows installer: clang 9, xwin, the Vulkan headers and
+shaderc for Windows, SDL3, WebView2), then the launcher `Atlas Recomp` opens. The game builds with the same steps, as a
+Windows program, and starts with Wine or Proton.
 
 [`BUILDING.md`](BUILDING.md) has the details. By hand, from a fresh clone:
 

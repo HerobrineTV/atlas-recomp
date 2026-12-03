@@ -22,7 +22,7 @@ namespace AtlasRecomp;
 /// </summary>
 public partial class MainWindow
 {
-    string VenvPython => Path.Combine(Repo, ".venv", "Scripts", "python.exe");
+    string VenvPython => Backend.VenvPython(Repo);
     bool depsDialogOpen;
 
     ProcessStartInfo DepsPsi(bool install)

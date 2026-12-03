@@ -21,6 +21,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+LAUNCHER = 'Atlas Recomp.exe' if os.name == 'nt' else 'Atlas Recomp'     # the launcher window's program
 DATA = os.path.join(HERE, 'data')
 STATE = os.path.join(DATA, 'update_state.json')
 CONFIG = os.path.join(HERE, 'update.json')          # {"repo": "owner/name"}: where the releases are
@@ -78,7 +79,7 @@ def check():
     except OSError as e:
         return {'current': cur, 'available': False, 'error': 'GitHub is not reachable: %s' % e}
     tag = rel.get('tag_name') or ''
-    asset = next((a for a in rel.get('assets') or [] if a.get('name', '').lower().endswith('.zip')), None)
+    asset = next((a for a in rel.get('assets') or [] if _ours(a.get('name', '').lower())), None)
     digest = (asset or {}).get('digest') or ''
     return {
         'current': cur, 'latest': tag.lstrip('vV'), 'available': bool(asset) and newer(tag, cur),
@@ -86,6 +87,11 @@ def check():
         'asset': (asset or {}).get('browser_download_url', ''), 'size': (asset or {}).get('size', 0),
         'sha256': digest[7:].lower() if digest.startswith('sha256:') else '',
     }
+
+
+def _ours(name):
+    """The release zip for this system: AtlasRecomp.zip (Windows) or AtlasRecomp-linux.zip (tools/dev/pack.py --linux)."""
+    return name.endswith('.zip') and (('linux' in name) == (os.name != 'nt'))
 
 
 def _kept(rel):
@@ -136,16 +142,18 @@ def install(progress=lambda s, **k: None):
             data = z.read(n)
             if os.path.isfile(target) and open(target, 'rb').read() == data:
                 continue
-            if rel == 'Atlas Recomp.exe':
+            if rel == LAUNCHER:
                 exe_new = data                  # last: the running window's file
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target + '.new', 'wb') as f:
                 f.write(data)
+            if os.name != 'nt' and rel.endswith('.sh'):
+                os.chmod(target + '.new', 0o755)
             os.replace(target + '.new', target)
             changed += 1
     if exe_new is not None:
-        exe = os.path.join(REPO, 'Atlas Recomp.exe')
+        exe = os.path.join(REPO, LAUNCHER)
         old = exe + '.old'
         if os.path.exists(old):
             os.remove(old)
@@ -153,6 +161,8 @@ def install(progress=lambda s, **k: None):
             os.replace(exe, old)                # a running exe can be renamed, not overwritten
         with open(exe, 'wb') as f:
             f.write(exe_new)
+        if os.name != 'nt':
+            os.chmod(exe, 0o755)
         changed += 1
     st = {'from': info['current'], 'to': info['latest'], 'rebuild': True, 'notes': info['notes'][:2000]}
     with open(STATE, 'w', encoding='utf-8') as f:
@@ -164,7 +174,7 @@ def install(progress=lambda s, **k: None):
 
 def state():
     """After an update: {'from', 'to', 'rebuild', 'notes'}; {} otherwise. Also removes the previous exe."""
-    old = os.path.join(REPO, 'Atlas Recomp.exe.old')
+    old = os.path.join(REPO, LAUNCHER + '.old')
     if os.path.exists(old):
         try:
             os.remove(old)

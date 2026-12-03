@@ -16,9 +16,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, 'tools'))
 import target as T  # noqa: E402  (SMO_TARGET: build/ or build/<update version>/)
+import toolchain as TC  # noqa: E402
+TC.use()
 OBJ = T.build('obj', 'main')
 GEN = T.build('lift', 'main')
-CLANG = os.path.join(os.environ.get('LLVM_ROOT', 'C:/llvm-9.0.0'), 'bin', 'clang.exe')
+CLANG = TC.CLANG
 FUNCS = T.build('functions', 'main_functions.tsv')
 
 
@@ -29,7 +31,7 @@ def main():
         f.write('\n'.join('"%s"' % o.replace('\\', '/') for o in objs))
     dll = T.build('obj', 'main_linkcheck.dll')
     t = time.time()
-    ld = ['-fuse-ld=lld'] if os.environ.get('SMO_LINKER') == 'lld' else []      # scripts\xwin_env.cmd
+    ld = TC.TARGET + TC.LD      # tools/toolchain.py: lld-link with xwin, a cross build on Linux
     r = subprocess.run([CLANG, '-shared'] + ld + ['-O1', '-w', '-I', os.path.join(REPO, 'runtime'), '-I', GEN,
                         os.path.join(HERE, 'linkcheck_stub.c'), '@' + rsp, '-o', dll], capture_output=True, text=True)
     out = (r.stdout + r.stderr).strip()
@@ -39,6 +41,9 @@ def main():
     if r.returncode:
         print(out[-3000:])
         sys.exit(1)
+    if not TC.WINDOWS:          # a Windows DLL: it links, but it cannot be loaded here
+        print('linked for Windows; the load test runs on Windows only')
+        return
     lib = ctypes.WinDLL(dll)
     lib.linkcheck_count.restype = ctypes.c_int
     n = lib.linkcheck_count()

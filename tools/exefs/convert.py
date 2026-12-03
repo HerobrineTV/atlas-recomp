@@ -31,10 +31,11 @@ sys.path.insert(0, os.path.join(REPO, 'tools', 'port'))
 sys.path.insert(0, os.path.join(REPO, 'tools'))
 import nso as S  # noqa: E402
 import target as T  # noqa: E402
+import toolchain as TC  # noqa: E402  (clang 9; on Linux a cross build for Windows)
 
 PY = sys.executable
 GUEST_BASE = 0x7100000000
-CLANG = os.path.join(os.environ.get('LLVM_ROOT', 'C:/llvm-9.0.0'), 'bin', 'clang.exe')
+CLANG = TC.CLANG
 VCVARS = r'C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
 ARCH = os.environ.get('RECOMP_ARCH', '-march=znver2').split()
 RUNTIME = os.path.join(REPO, 'runtime')
@@ -102,6 +103,8 @@ def run(cmd, env=None, what=''):
 
 
 def vc_env():
+    if not TC.WINDOWS:          # Linux: deps/xwin, set by tools/toolchain.py
+        return TC.env()
     # the C library / Windows SDK from deps\xwin (scripts\xwin_env.cmd, links with lld), else the Visual Studio Build Tools
     r = subprocess.run('call "%s" && set' % os.path.join(REPO, 'scripts', 'xwin_env.cmd'), shell=True, capture_output=True, text=True)
     if r.returncode:
@@ -478,7 +481,7 @@ def convert(src, dst, jobs=8):
     for kind, src in jobs_list:
         o = os.path.join(obj, '%s_%s.obj' % (kind, os.path.basename(src)[:-2]))
         inc = ['-I', os.path.join(work, kind)] if kind in ('sub', 'pm') else []
-        procs.append((src, subprocess.Popen([CLANG] + base_flags + macros.get(kind, []) + inc + [src, '-o', o], env=env,
+        procs.append((src, subprocess.Popen([CLANG] + TC.TARGET + base_flags + macros.get(kind, []) + inc + [src, '-o', o], env=env,
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)))
         objs.append(o)
         if len(procs) >= jobs:
@@ -489,7 +492,7 @@ def convert(src, dst, jobs=8):
         if p0.wait():
             raise ConvertError('compiling %s failed:\n%s' % (src0, p0.stdout.read().decode('latin-1')[-3000:]))
     dll = os.path.join(out, 'exefs.dll')
-    run([CLANG, '-shared'] + (['-fuse-ld=lld'] if env.get('SMO_LINKER') == 'lld' else []) + objs + ['-o', dll], env=env, what='linking exefs.dll')
+    run([CLANG, '-shared'] + TC.TARGET + (['-fuse-ld=lld'] if (env.get('SMO_LINKER') == 'lld' or not TC.WINDOWS) else []) + objs + ['-o', dll], env=env, what='linking exefs.dll')
     for ext in ('.lib', '.exp'):
         if os.path.exists(dll[:-4] + ext):
             os.remove(dll[:-4] + ext)

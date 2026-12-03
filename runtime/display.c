@@ -225,6 +225,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
                                  r.right - r.left, r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
         ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
     }
+    if (visible) { void game_icon_apply(HWND); game_icon_apply(g_hwnd); }      /* Cappy from your game files (game_icon.c) */
     InterlockedExchange(&g_ready, 1);
     MSG msg;
     while (GetMessageA(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageA(&msg); }

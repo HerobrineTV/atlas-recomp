@@ -20,15 +20,17 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, 'tools'))
 import target as T  # noqa: E402  (SMO_TARGET: build/ or build/<update version>/)
+import toolchain as TC  # noqa: E402  (clang 9; on Linux a cross build for Windows)
+TC.use()
 RT = os.path.join(REPO, 'runtime')
 GEN = T.build('gen')
 LIFT = T.build('lift', 'main')
 OBJ_GAME = T.build('obj', 'main')
 BIN = T.build('bin')
-CLANG = os.path.join(os.environ.get('LLVM_ROOT', 'C:/llvm-9.0.0'), 'bin', 'clang.exe')
+CLANG = TC.CLANG
 SDL3 = os.environ.get('SDL3_ROOT') or os.path.join(REPO, 'deps', 'SDL3-3.4.18')
 WEBVIEW2 = os.environ.get('WEBVIEW2_ROOT') or next(iter(sorted(glob.glob(os.path.join(REPO, 'deps', 'webview2-*')))[-1:]), '')
-VKH = os.environ.get('VULKAN_HEADERS') or next(iter(sorted(glob.glob('C:/VulkanSDK/*/Include'))), '')
+VKH = TC.vulkan_headers()
 
 # ssbu-recomp's HOST_SOURCES without the Smash-only modules (nnro.c, nro_registry.c, debug_mode.c), plus smo_port.c
 HOST_SOURCES = ['hostrt.c', 'boot.c', 'nnsdk.c', 'libcxx.c', 'os_threads.c', 'nvn_stub.c', 'nvn_gl.c', 'nvn_vk.c',
@@ -36,15 +38,15 @@ HOST_SOURCES = ['hostrt.c', 'boot.c', 'nnsdk.c', 'libcxx.c', 'os_threads.c', 'nv
                 'nnpl.c', 'nnfontll.c', 'nnmovie.c', 'nnmisc.c', 'nnaudio.c', 'nnmovie_mf.c', 'nniostream.c', 'nncxxrt.c',
                 'nncxxlib.c', 'nnlibc2.c', 'sdklift_rt.c', 'nnsdk2.c', 'nnmii.c', 'nnapplet.c', 'nnalbum.c', 'nnnet.c',
                 'nnfsdir.c', 'nnunwind.c', 'nvn_layout_smo.c', 'nvn_c4.c', 'nvn_c5.c', 'hitch.c', 'gfx_options.c', 'smo_port.c', 'smo_nn.c', 'smo_audio.c', 'smo_nerve.c',
-                'smo_fast.c', 'smo_selftest.c', 'smo_ui.c', 'smo_amiibo.c', 'smo_guide.c', 'gamedll.c', 'modapi.c', 'debug_menu.c', 'exefs.c', 'console.c', 'engine_interp.c', 'coop.c', 'coop_net.c', 'coop_save.c', 'coop_player.c', 'coop_enemy.c', 'coop_world.c', 'discord_rpc.c', 'smo_online.c']
+                'smo_fast.c', 'smo_selftest.c', 'smo_ui.c', 'smo_amiibo.c', 'smo_guide.c', 'gamedll.c', 'modapi.c', 'debug_menu.c', 'exefs.c', 'console.c', 'engine_interp.c', 'coop.c', 'coop_net.c', 'coop_save.c', 'coop_player.c', 'coop_enemy.c', 'coop_world.c', 'discord_rpc.c', 'smo_online.c', 'game_icon.c']
 GEN_SOURCES = ['sdkdata.c', 'sdklift_gen.c']
 HOST_FLAGS = [os.environ.get('RECOMP_HOST_OPT', '-O2')] + os.environ.get('RECOMP_ARCH', '-march=znver2').split() + ['-w', '-fno-strict-aliasing', '-I', RT, '-I', GEN, '-I', LIFT,
               '-Dfn_table=(*game_fn_table_p)', '-Dfn_table_count=(*game_fn_table_count_p)',
               '-Ddyn_syms=(*game_dyn_syms_p)', '-Ddyn_sym_count=(*game_dyn_sym_count_p)',
               '-I', os.path.join(SDL3, 'include'), '-I', VKH, '-I', os.path.join(WEBVIEW2, 'build', 'native', 'include')]
-# SMO_LINKER=lld: LLVM's own linker (lld-link) instead of Visual Studio's link.exe, for a toolchain from xwin (only the
-# MSVC CRT and Windows SDK files, INCLUDE / LIB set by scripts\xwin_env.cmd) without the Visual Studio Build Tools
-LD = ['-fuse-ld=lld'] if os.environ.get('SMO_LINKER') == 'lld' else []
+# lld-link instead of link.exe: on Linux always, on Windows with deps\xwin (SMO_LINKER=lld, scripts\xwin_env.cmd);
+# TARGET: on Linux the build is for Windows (tools/toolchain.py)
+LD = TC.TARGET + TC.LD
 LIBS = ['-luser32', '-lgdi32', '-lwinmm', '-lmfplat', '-lmfreadwrite', '-lmfuuid', '-lole32', '-lshlwapi', '-lshell32']
 
 
@@ -76,7 +78,7 @@ def build_game_dll(force):
 
 def compile_host(job):
     src, obj = job
-    r = subprocess.run([CLANG, '-c'] + HOST_FLAGS + [src, '-o', obj], capture_output=True, text=True)
+    r = subprocess.run([CLANG, '-c'] + TC.TARGET + HOST_FLAGS + [src, '-o', obj], capture_output=True, text=True)
     return src, r.returncode, (r.stdout + r.stderr)
 
 
@@ -110,7 +112,8 @@ def main():
     if failed:
         return 1
     out = os.path.join(BIN, exe)
-    r = subprocess.run([CLANG] + LD + objs + [os.path.join(BIN, 'smo_game.lib'), os.path.join(SDL3, 'lib', 'x64', 'SDL3.lib')]
+    res = icon_resource(objdir)
+    r = subprocess.run([CLANG] + LD + objs + res + [os.path.join(BIN, 'smo_game.lib'), os.path.join(SDL3, 'lib', 'x64', 'SDL3.lib')]
                        + LIBS + ['-Xlinker', ('/lldmap:' if LD else '/MAP:') + out[:-4] + '.map', '-o', out], capture_output=True, text=True)
     if r.returncode:
         print((r.stdout + r.stderr)[-8000:])
@@ -124,6 +127,25 @@ def main():
         print('multiplayer: no steam_api64.dll (third_party/steamworks/win64/, or SMO_STEAM_DLL): online games over Steam are off, LAN works')
     print('linked %s (%.1f MB)' % (out, os.path.getsize(out) / 2 ** 20))
     return build_shader_shim()
+
+
+def icon_resource(objdir):
+    """The exe's own icon (resource 1: Explorer, the taskbar before the window sets Cappy from your game files, see
+    runtime/game_icon.c): Atlas Recomp's launcher/web/img/icon.ico, compiled with llvm-rc. [] when that fails."""
+    ico = os.path.join(REPO, 'launcher', 'web', 'img', 'icon.ico')
+    rc_tool = os.path.join(TC.llvm_root(), 'bin', 'llvm-rc' + ('.exe' if TC.WINDOWS else ''))
+    if not os.path.isfile(ico) or not os.path.isfile(rc_tool):
+        return []
+    rc, res = os.path.join(objdir, 'smo_native.rc'), os.path.join(objdir, 'smo_native.res')
+    if os.path.exists(res) and os.path.getmtime(res) >= os.path.getmtime(ico):
+        return [res]
+    with open(rc, 'w', encoding='ascii') as f:
+        f.write('1 ICON "%s"\n' % ico.replace('\\', '/'))
+    r = subprocess.run([rc_tool, '/FO', res, rc], capture_output=True, text=True)
+    if r.returncode:
+        print('exe icon: llvm-rc failed, the exe has no icon of its own:', (r.stdout + r.stderr).strip()[-500:])
+        return []
+    return [res]
 
 
 def steam_dll():
@@ -156,9 +178,14 @@ def build_shader_shim():
         if r.returncode:
             print((r.stdout + r.stderr)[-3000:])
             return 1
-    sdk_bin = os.path.join(os.path.dirname(VKH), 'Bin', 'shaderc_shared.dll')
-    if os.path.exists(sdk_bin):
+    sdk_bin = TC.shaderc_dll()
+    if sdk_bin:
         copy_if_changed(sdk_bin, os.path.join(BIN, 'shaderc_shared.dll'))
+    else:
+        print('shader shim: no shaderc_shared.dll (Vulkan SDK Bin, or deps/shaderc/bin): the game cannot translate shaders')
+    if not TC.WINDOWS:          # a Windows DLL: its self-test runs in the game (with Wine / Proton), not here
+        print('shader shim: %s (built for Windows; not tested on this system)' % dll)
+        return 0
     lib = ctypes.CDLL(dll)
     words, count, log = ctypes.POINTER(ctypes.c_uint32)(), ctypes.c_size_t(), ctypes.create_string_buffer(4096)
     ok = lib.smo_glsl_to_spirv(0, b'#version 460\nvoid main() { gl_Position = vec4(float(gl_VertexIndex), 0.0, 0.0, 1.0); }\n',

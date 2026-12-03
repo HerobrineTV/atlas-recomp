@@ -45,7 +45,7 @@ def _open(what, id=None):
         log = os.path.join(L.run_dir(), 'play.log')
         if not os.path.isfile(log):
             raise ValueError('No game log yet: it is written from the first start on')
-        os.startfile(log)
+        L.open_path(log)
         return {'ok': True}
     if what == 'mods' and id:
         where = os.path.join(L.MODS, L.safe_id(id))
@@ -57,7 +57,7 @@ def _url(url):
     import urllib.parse
     pu = urllib.parse.urlparse(url or '')
     if pu.scheme == 'https' and (pu.hostname or '').endswith('gamebanana.com'):
-        os.startfile(url)
+        L.open_path(url)
         return {'ok': True}
     raise ValueError('GameBanana pages only')
 

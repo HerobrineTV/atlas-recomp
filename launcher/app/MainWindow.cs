@@ -126,6 +126,27 @@ public partial class MainWindow : Window
         return c;
     }
 
+    /// <summary>Linux: a shell script in a terminal window (the installer asks questions); without one, its folder opens.</summary>
+    void RunInTerminal(string script)
+    {
+        if (!File.Exists(script)) return;
+        foreach (var (term, args) in new[] { ("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"),
+                                             ("xfce4-terminal", "-x"), ("kitty", ""), ("alacritty", "-e"), ("xterm", "-e") })
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(term) { UseShellExecute = false, WorkingDirectory = Repo };
+                if (args != "") psi.ArgumentList.Add(args);
+                psi.ArgumentList.Add("sh");
+                psi.ArgumentList.Add(script);
+                Process.Start(psi);
+                return;
+            }
+            catch (System.ComponentModel.Win32Exception) { }       // that terminal is not installed
+        }
+        try { Process.Start(new ProcessStartInfo(Repo) { UseShellExecute = true }); } catch { }
+    }
+
     /// <summary>A screen in place of the pages when the launcher cannot work (no Python environment, backend gone).</summary>
     void ShowFatal(string text, bool offerInstall)
     {
@@ -136,7 +157,8 @@ public partial class MainWindow : Window
         var box = V(14,
             Text(T("Atlas Recomp cannot start yet"), "h2"),
             Text(text),
-            offerInstall ? Text(T("Installieren.cmd sets it up (Python and the build tools); it can run again at any time."), "muted") : null);
+            offerInstall ? Text(T(OperatingSystem.IsWindows() ? "Installieren.cmd sets it up (Python and the build tools); it can run again at any time."
+                : "Installieren.sh sets it up (Python and the build tools); it can run again at any time."), "muted") : null);
         if (offerInstall && IsModuleError(text) && File.Exists(VenvPython))
             box.Children.Add(Btn(T("Install the missing Python modules"), "gold", async () =>
             {
@@ -148,8 +170,12 @@ public partial class MainWindow : Window
             box.Children.Add(H(10,
                 Btn(T("Run the installer"), "gold", () =>
                 {
-                    var cmd = Path.Combine(Repo, "Installieren.cmd");
-                    if (File.Exists(cmd)) Process.Start(new ProcessStartInfo(cmd) { UseShellExecute = true, WorkingDirectory = Repo });
+                    if (OperatingSystem.IsWindows())
+                    {
+                        var cmd = Path.Combine(Repo, "Installieren.cmd");
+                        if (File.Exists(cmd)) Process.Start(new ProcessStartInfo(cmd) { UseShellExecute = true, WorkingDirectory = Repo });
+                    }
+                    else RunInTerminal(Path.Combine(Repo, "Installieren.sh"));
                     Close();
                 }),
                 Btn(T("Show the log"), "glass", () =>

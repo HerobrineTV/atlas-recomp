@@ -1,5 +1,17 @@
 [
  {
+  "title": "0.7 Linux & first release",
+  "date": "2026-12-03",
+  "text": "The first release. Atlas Recomp now also builds and runs on Linux (with Wine or Proton), and the game window shows Cappy, read from your own game files.",
+  "items": [
+   "Linux: Installieren.sh sets up everything, the game is built as a Windows program and runs with Wine / Proton (new, little tested: reports welcome)",
+   "Only your already decrypted ExeFS / RomFS are needed: no keys, no firmware",
+   "Smaller tool set on Windows too: Microsoft's C library through xwin instead of Visual Studio (optional)",
+   "The launcher: updates from GitHub, controller support, credits",
+   "Window icon: Cappy from your game files, nothing of the game is shipped"
+  ]
+ },
+ {
   "title": "0.5 Frame generation & speed",
   "date": "2026-12-01",
   "text": "Up to your monitor's refresh rate: pictures made between the game's 60 by the GPU's optical flow engine. Plus -O2 builds and queued presents.",

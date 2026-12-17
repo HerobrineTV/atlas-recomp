@@ -604,6 +604,40 @@ static void note_language(const char *rel) {
     if (strlen(p) < 5 || (p[4] != '/' && p[4] != '\\') || !_strnicmp(p, "Comm", 4)) return;
     if (memcmp((const char *)g_game_lang, p, 4)) { char l[8] = {p[0], p[1], p[2], p[3], 0}; memcpy((char *)g_game_lang, l, 8); printf("fs: the game reads its texts from LocalizedData/%s\n", l); }
 }
+/* PC port: the game keeps the language it first started in inside save:/Common.bin (the folder name, "USen", at +0x18;
+ * a CRC-32 of everything after the first four bytes at +0). Read back, it wins over GetDesiredLanguage: a save made in
+ * English stayed English whatever language was chosen later. As on the console, the chosen language decides: the name is
+ * set to the folder of the language the game is asked for (nnmisc.c) as the file is read, and the CRC made again. The
+ * game writes it back the next time it saves. SMO_KEEP_SAVE_LANGUAGE=1 leaves the file as it is. */
+static HANDLE volatile g_common_bin;
+const char *oe_language(void);
+static const char *wanted_language_folder(void) {
+    static const struct { const char *code, *dir; } map[] = {
+        {"ja", "JPja"}, {"en-US", "USen"}, {"en-GB", "EUen"}, {"fr", "EUfr"}, {"fr-CA", "USfr"}, {"de", "EUde"}, {"it", "EUit"},
+        {"es", "EUes"}, {"es-419", "USes"}, {"zh-Hans", "CNzh"}, {"zh-Hant", "TWzh"}, {"ko", "KRko"}, {"nl", "EUnl"}, {"ru", "EUru"}};
+    const char *code = oe_language();
+    for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) if (code && !strcmp(code, map[i].code)) return map[i].dir;
+    return NULL;
+}
+static uint32_t crc32_of(const uint8_t *p, size_t n) {
+    uint32_t c = 0xffffffffu;
+    for (size_t i = 0; i < n; i++) { c ^= p[i]; for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1))); }
+    return ~c;
+}
+static int is_folder_name(const uint8_t *p) {           /* two capitals, two small letters */
+    return p[0] >= 'A' && p[0] <= 'Z' && p[1] >= 'A' && p[1] <= 'Z' && p[2] >= 'a' && p[2] <= 'z' && p[3] >= 'a' && p[3] <= 'z' && !p[4];
+}
+static void common_bin_language(HANDLE h, int64_t offset, uint8_t *buf, uint64_t got) {
+    LARGE_INTEGER size;
+    if (h != g_common_bin || offset != 0 || got < 0x20 || !GetFileSizeEx(h, &size) || (uint64_t)size.QuadPart != got) return;
+    const char *want = wanted_language_folder();
+    if (!want || !is_folder_name(buf + 0x18) || !memcmp(buf + 0x18, want, 4)) return;
+    if (crc32_of(buf + 4, (size_t)got - 4) != (uint32_t)(buf[0] | buf[1] << 8 | buf[2] << 16 | (uint32_t)buf[3] << 24)) return;   /* not the layout known here */
+    printf("fs: Common.bin keeps the language %.4s; the chosen one is %s: used instead\n", (const char *)buf + 0x18, want);
+    memcpy(buf + 0x18, want, 4);
+    uint32_t crc = crc32_of(buf + 4, (size_t)got - 4);
+    buf[0] = (uint8_t)crc; buf[1] = (uint8_t)(crc >> 8); buf[2] = (uint8_t)(crc >> 16); buf[3] = (uint8_t)(crc >> 24);
+}
 static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const char *path, int mode) */
     char rel[MAX_PATH], path[MAX_PATH];
     Mount *m = NULL;
@@ -634,10 +668,13 @@ static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const
         if (on) printf("fslog: open \"%s\" mode %d -> %s\n", STR(1), (int)A2, r ? "NOT FOUND" : "ok"); }
     if (r) { wr64(A0, 0); RET(r); return; }
     open_remember(h, (int)(A2 & 7), m);
+    {   const char *gp = STR(1); size_t gl = strlen(gp); static int keep = -1;
+        if (keep < 0) keep = getenv("SMO_KEEP_SAVE_LANGUAGE") && atoi(getenv("SMO_KEEP_SAVE_LANGUAGE"));
+        if (!keep && !_strnicmp(gp, "save:", 5) && gl >= 10 && !_stricmp(gp + gl - 10, "Common.bin")) g_common_bin = h; }
     wr64(A0, (uint64_t)h);
     RET(0);
 }
-static void fs_CloseFile(Ctx *c) { if (A0) { open_mode((HANDLE)A0, 1); CloseHandle((HANDLE)A0); } }
+static void fs_CloseFile(Ctx *c) { if (A0) { if ((HANDLE)A0 == g_common_bin) g_common_bin = NULL; open_mode((HANDLE)A0, 1); CloseHandle((HANDLE)A0); } }
 extern int g_hitch_ms; void hitch_note(const char *s);      /* hitch.c: SMO_HITCH */
 static uint64_t read_at(HANDLE h, int64_t offset, void *buf, uint64_t size) {
     uint64_t total = 0;
@@ -657,6 +694,7 @@ static uint64_t read_at(HANDLE h, int64_t offset, void *buf, uint64_t size) {
 static volatile LONG g_read_log;
 static void fs_ReadFile(Ctx *c) {                     /* (handle, offset, buffer, size) */
     uint64_t got = read_at((HANDLE)A0, (int64_t)A1, (void *)(uintptr_t)A2, A3);
+    common_bin_language((HANDLE)A0, (int64_t)A1, (uint8_t *)(uintptr_t)A2, got);
     if (InterlockedIncrement(&g_read_log) <= 60)
         trace_printf("     fs read offset %llx size %llx -> %llx bytes  from=%llx\n", (unsigned long long)A1,
                      (unsigned long long)A3, (unsigned long long)got, (unsigned long long)c->x[30] - 4);
@@ -665,6 +703,7 @@ static void fs_ReadFile(Ctx *c) {                     /* (handle, offset, buffer
 }
 static void fs_ReadFileCount(Ctx *c) {                /* (size_t *outRead, handle, offset, buffer, size) */
     uint64_t got = read_at((HANDLE)A1, (int64_t)A2, (void *)(uintptr_t)A3, A4);
+    common_bin_language((HANDLE)A1, (int64_t)A2, (uint8_t *)(uintptr_t)A3, got);
     wr64(A0, got);
     if (got != A4 && getenv("SMO_FSLOG")) printf("fslog: ReadFile(count) SHORT handle %llx offset %llx size %llx got %llx from=%llx\n", (unsigned long long)A1, (unsigned long long)A2, (unsigned long long)A4, (unsigned long long)got, (unsigned long long)c->x[30] - 4);   /* D2 debug */
     RET(0);

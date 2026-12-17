@@ -45,6 +45,9 @@ The end of every log has the counts that tell whether a run was healthy:
   The F1 menu plays the game's own menu sounds (`runtime/smo_uisound.c`, read from `SoundData` at run time);
   `SMO_UI_SOUND=0` keeps it quiet. Their texts follow the language the game shows (German or English,
   `runtime/smo_lang.c`); `SMO_UI_LANG=de|en` sets the overlay's language by itself.
+- The game keeps the language it first started in inside `Common.bin` of the save; read back, that would win over the
+  chosen language. `runtime/nnfs.c` puts the chosen language's folder there as the file is read (and makes its CRC
+  again), so a change of language applies to an existing save; `SMO_KEEP_SAVE_LANGUAGE=1` leaves the file as it is.
 
 ## Shaders
 

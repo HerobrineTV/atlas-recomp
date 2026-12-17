@@ -71,6 +71,11 @@ Tried and left out, because they measured no gain (within the runs' spread of ab
   10% of the draws repeat one;
 - merging adjacent host writes in the stream ring's write log (150 occlusion results a frame) and clearing the descriptor
   write array per entry instead of the whole array at each draw;
+- keeping vertex and index copies in the stream ring across batches: in the heaviest view 9.4 MB of the 12.4 MB a frame
+  copied into the ring is vertex data, 97% of it the same bytes as in the batch before. Reusing a copy still whole in the
+  ring when the range's hash was unchanged took 9.3 MB a frame off the copies, but hashing the ranges costs about what
+  copying them did: 113.7 / 113.3 fps against 113.3 / 113.2 fps without (alternating runs). The game's heap is a section
+  view, which write watch cannot follow, so the "unchanged" answer cannot be had without reading the bytes;
 - not waiting for the GPU at the one conditional render a frame (from the first frame of play SMO draws something only
   if an occlusion count reported earlier in the same frame passed samples; the compare made the render thread submit the
   half-recorded frame and wait, 3320 times a run, 2.7 s in all). Comparing the counts of the frame before instead took

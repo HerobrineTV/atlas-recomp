@@ -80,7 +80,9 @@ Tried and left out, because they measured no gain (within the runs' spread of ab
   if an occlusion count reported earlier in the same frame passed samples; the compare made the render thread submit the
   half-recorded frame and wait, 3320 times a run, 2.7 s in all). Comparing the counts of the frame before instead took
   those waits away (16 ms left), but the render thread's wait for the GPU stayed at about 1 ms a frame: it moved to the
-  next point that waits for a submission. Averages 101.1 / 101.5 fps against 102.2 / 99.9 fps with the wait.
+  next point that waits for a submission. Averages 101.1 / 101.5 fps against 102.2 / 99.9 fps with the wait;
+- looking only at the command lists marked over in `list_collect` instead of every live list each frame: render thread
+  5.54 / 5.34 ms a frame against 5.57 / 5.49 ms.
 
 The descriptor set per draw (the universal pipeline layout has 66 buffer bindings, more than a push can take) is now made
 64 at a time from the command buffer's pools and written with an update template made once per stage list, instead of
@@ -89,6 +91,22 @@ about 1.6 to 0.6 ms a frame in the heaviest view. In the benchmark, two runs eac
 against 113.9 / 112.9 fps with `SMO_VK_DTMPL=0` (the old way); the heaviest window 95.9 / 95.9 against 91.5 / 94.3 fps.
 Descriptor buffers (`VK_EXT_descriptor_buffer`) would also remove the template write; left for later. The present does not
 wait for occlusion results in this benchmark (the log's "0 at a present"), so `SMO_VK_OCC_PRESENT=0` changes nothing here.
+
+The look-ahead (before a batch is replayed its command lists are read once to send what it will need to the shader
+workers) cost the render thread about 0.4 ms a frame: with `SMO_VK_LOOKAHEAD=0` the averages were 114.8 / 116.0 / 116.0
+fps against 112.5 / 113.9 / 114.5, the heaviest window 95.4 / 101.9 / 102.0 against 94.0 / 92.3 / 95.2 fps. In a
+settled scene it finds nothing, so after 300 frames in which it found nothing, no draw held the render thread and no
+worker made a stage or pipeline, it now reads one frame in eight, and every frame again as soon as one of these happens
+(`SMO_VK_LOOKAHEAD_IDLE=0`: every frame). Three pairs, alternating: render thread 5.52 / 5.08 / 5.17 ms a frame against
+5.87 / 5.54 / 6.58 ms, the heaviest window 94.0 / 95.3 / 93.4 against 90.9 / 91.4 / 77.8 fps, no holds at a draw in
+either. The benchmark walks through the kingdom and meets new shaders until about frame 3300, so it settles late;
+ordinary play settles more often.
+
+On the game's main thread two lookup tables of the NVN layer were the largest host costs: debug labels (1,024 chains,
+looked up for every object the game finalizes: 2.2% of the thread) and the memory pool and buffer side table (4,096
+chains: `nvnBufferGetAddress` 1.2%). Both now have 65,536 chains hashed by the high bits: the label lookup no longer
+shows in the profile and the buffer address takes 0.4%. Where the render thread waits for the GPU, as on the test PC,
+this shows as more waiting on the main thread; on a slower processor it is frame time.
 
 ## Start-up: from the window to the title menu
 
@@ -104,3 +122,9 @@ Measured from the start of the process to the main menu (`MenuSelectParts`), the
 before, 27.0 / 26.9 s with the list cache, 27.3 / 27.4 s with both changes against 29.3 / 28.8 s with the list cache
 and the old depth. What is left of the hint screen is mostly workers waiting for a stage another worker is making, and
 the game's own loading.
+
+A worker preparing a program no longer waits for a stage library or a variant another worker is making (that worker
+finishes it; the loading screen waits for every job, a draw that needs it waits at the draw; `SMO_VK_PREPWAIT=1`: as
+before). The workers' time waiting for stage libraries went from about 40 s to 20 s; to the main menu 26.3 / 26.3 s
+against 27.1 / 27.5 s, to play 32.8 / 32.8 s against 33.6 / 34.1 s. Putting a program whose stages another worker is
+making to the end of the queue once as well brought nothing steady (26.4 / 27.5 s against 30.1 / 27.5 s) and was left out.

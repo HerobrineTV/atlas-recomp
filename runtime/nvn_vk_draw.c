@@ -3292,7 +3292,7 @@ static void vk_submit(void *arg) {
     nvn_front_batch_begin();
     GEN_BUMP(GEN_BATCH);                           /* guest memory may have changed since the last batch */
     g_batch_no++;
-    if (g_scan_on) { LONG64 ts = tk(); Scan s; scan_begin(&s); for (int i = 0; i < j->count; i++) scan_list(j->handles[i], 0, &s); g_tm[9] += tk() - ts; }      /* session 4: what this batch will need goes to the workers before it is replayed */
+    if (g_scan_on && scan_due()) { LONG64 ts = tk(); Scan s; scan_begin(&s); for (int i = 0; i < j->count; i++) scan_list(j->handles[i], 0, &s); g_tm[9] += tk() - ts; }      /* session 4: what this batch will need goes to the workers before it is replayed */
     for (int i = 0; i < j->count; i++) replay(j->handles[i], 0);
     cb_batch_end();
     occ_fold();

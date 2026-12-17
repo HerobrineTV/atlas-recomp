@@ -620,7 +620,7 @@ static void tp_remove(Tex *t) {
     AcquireSRWLockExclusive(&g_tp_lock);
     for (uint64_t pg = a >> TP_SHIFT, last = (a + t->storage - 1) >> TP_SHIFT; pg <= last; pg++) {
         TexPage *p = tp_find(pg);
-        if (p) for (int i = 0; i < p->n; i++) if (p->t[i] == t) { p->t[i] = p->t[--p->n]; break; }
+        if (p) for (int i = p->n - 1; i >= 0; i--) if (p->t[i] == t) { p->t[i] = p->t[--p->n]; break; }      /* from the end: a texture made last (a render target of the frame) goes first */
     }
     ReleaseSRWLockExclusive(&g_tp_lock);
 }
@@ -4966,10 +4966,14 @@ int nvn_menu_job(UiMenuJob *m) { if (!g_rb->menu) return 0; gl_run(g_rb->menu, m
 
 /* ---- debug labels: kept for every object (nvn_label_get), and given to the OpenGL object where there is one */
 typedef struct LabelEnt { uint64_t key; char text[96]; struct LabelEnt *next; } LabelEnt;
-static LabelEnt *g_labels[1024];
+/* 65,536 chains, hashed by the high bits: with 1,024 the game's thread spent 2.2% of its time in nvn_label_drop (every
+ * object finalized looks its label up; entries stay, as nvn_label_get hands out their text) */
+#define LABEL_BITS 16
+static LabelEnt *g_labels[1u << LABEL_BITS];
+static unsigned label_hash(uint64_t obj) { return (unsigned)(((obj >> 4) * 0x9E3779B97F4A7C15ull) >> (64 - LABEL_BITS)); }
 static SRWLOCK g_label_lock = SRWLOCK_INIT;
 void nvn_label_set(uint64_t obj, const char *text) {
-    unsigned h = (unsigned)((obj >> 4) * 2654435761u) & 1023;
+    unsigned h = label_hash(obj);
     AcquireSRWLockExclusive(&g_label_lock);
     LabelEnt *e = g_labels[h];
     while (e && e->key != obj) e = e->next;
@@ -4978,7 +4982,7 @@ void nvn_label_set(uint64_t obj, const char *text) {
     ReleaseSRWLockExclusive(&g_label_lock);
 }
 const char *nvn_label_get(uint64_t obj) {
-    unsigned h = (unsigned)((obj >> 4) * 2654435761u) & 1023;
+    unsigned h = label_hash(obj);
     const char *r = "";
     AcquireSRWLockShared(&g_label_lock);
     for (LabelEnt *e = g_labels[h]; e; e = e->next) if (e->key == obj) r = e->text;

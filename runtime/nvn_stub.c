@@ -71,10 +71,13 @@ void print_devinfo_summary(FILE *out) {
 /* ---- memory pools and buffers: the game supplies the memory, so mapping must work for real.
  * Guest objects are opaque; what each one refers to is kept in a side table keyed by address. */
 typedef struct NvnObj { uint64_t key, memory, size, pool, offset, flags; struct NvnObj *next; } NvnObj;
-static NvnObj *g_objs[4096];
+/* 65,536 chains, hashed by the high bits: with 4,096 the game's thread spent 1.2% of its time in nvnBufferGetAddress alone */
+#define NOBJ_BITS 16
+static NvnObj *g_objs[1u << NOBJ_BITS];
+static unsigned nobj_hash(uint64_t key) { return (unsigned)(((key >> 3) * 0x9E3779B97F4A7C15ull) >> (64 - NOBJ_BITS)); }
 static SRWLOCK g_objs_lock = SRWLOCK_INIT;
 static NvnObj *nobj(uint64_t key) {
-    unsigned h = (unsigned)((key >> 3) * 2654435761u) & 4095;
+    unsigned h = nobj_hash(key);
     AcquireSRWLockExclusive(&g_objs_lock);
     NvnObj *o = g_objs[h];
     while (o && o->key != key) o = o->next;
@@ -83,7 +86,7 @@ static NvnObj *nobj(uint64_t key) {
     return o;
 }
 static void nobj_drop(uint64_t key) {                                   /* the object is finalized: forget what it referred to */
-    unsigned h = (unsigned)((key >> 3) * 2654435761u) & 4095;
+    unsigned h = nobj_hash(key);
     AcquireSRWLockExclusive(&g_objs_lock);
     for (NvnObj **pp = &g_objs[h]; *pp; pp = &(*pp)->next)
         if ((*pp)->key == key) { NvnObj *o = *pp; *pp = o->next; free(o); break; }

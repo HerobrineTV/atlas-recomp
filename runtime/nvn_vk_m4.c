@@ -397,6 +397,12 @@ static void vstage_build(VStage *v, const SSrc *src) {
 /* Any thread: the variant of this code for (key, fo). *how: 0 it was there, 1 made by this call, 2 waited for the thread
  * that was making it. */
 static void workers_boost(void);
+/* A worker preparing a program does not wait for a library or a variant another worker is making (the start's largest
+ * waste: 16,000 waits, 41 s of worker time in Cascade Kingdom's start): that worker finishes it, the loading screen waits
+ * for every job (m4_barrier), and a draw that needs it waits at the draw. Set around the preparation's calls only; a
+ * pipeline build (pipe_build) and a draw wait as before. SMO_VK_PREPWAIT=1: the preparation waits as before. */
+static __declspec(thread) int tl_nowait;
+static int prep_nowait(void) { static int on = -1; if (on < 0) on = !(getenv("SMO_VK_PREPWAIT") && atoi(getenv("SMO_VK_PREPWAIT"))); return on; }
 static VStage *stage_ensure(const SSrc *src, uint64_t hb, const uint32_t *key, uint32_t fo, int *how) {
     VStage *v, *busy;
     *how = 0;
@@ -405,6 +411,7 @@ static VStage *stage_ensure(const SSrc *src, uint64_t hb, const uint32_t *key, u
         v = vstage_find(hb, src->stage, src->code_len, key, fo, &busy);
         if (v && v->state == 2) break;
         if (!v) v = busy;
+        if (v && v->state < 2 && tl_nowait) { LeaveCriticalSection(&g_sh_lock); *how = 3; return NULL; }      /* another worker is making it (only variants_known asks so) */
         if (v) { if (!*how) { *how = 2; workers_boost(); } while (v->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); continue; }
         v = vstage_new(hb, src->stage, src->code_len, key, fo);
         LeaveCriticalSection(&g_sh_lock);
@@ -704,6 +711,7 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
     gpl_universal();
     EnterCriticalSection(&g_sh_lock);
     if (*state == 0) { *state = 1; mine = 1; }
+    else if (*state == 1 && tl_nowait) { LeaveCriticalSection(&g_sh_lock); *how = 3; return NULL; }      /* another worker is making it */
     else if (*state == 1) { *how = 2; workers_boost(); while (*state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); }
     LeaveCriticalSection(&g_sh_lock);
     if (!mine) { if (*how == 2) { InterlockedIncrement64(&g_gpl_wait); InterlockedAdd64(&g_gpl_wait_tk, tk() - t0); } return *lib; }
@@ -1021,7 +1029,7 @@ static void skip_queue_stage(const SSrc *src, const uint32_t *key, uint32_t fo) 
 }
 static void gpl_opt_push(Pipe *p) { Job *j = calloc(1, sizeof *j); j->kind = 6; j->pipe = p; g_gpl_opt_q++; job_push_bg(j); }
 static int g_m4_on, g_m4_quit, g_scan_on;
-static LONG64 g_scan_jobs, g_scan_pipes, g_cs_pairs;
+static LONG64 g_scan_jobs, g_scan_pipes, g_cs_pairs, g_scan_idle_skips;
 static volatile LONG g_in_fight;
 static struct { int w, h, ncol, cf, df, lv; long long n, fight, first; } g_rtlog[256];      /* SMO_VK_RTLOG=1: render-target sizes (nvn_vk_draw.c, where a pass begins) */
 static int g_rtlog_n;
@@ -1338,7 +1346,7 @@ static void variants_known(const SSrc *src, uint64_t hb) {
     n = var_read(src->stage, hb, e, 32);
     for (int i = 0; i < n; i++) {
         if (e[i].magic != STAGEREC_MAGIC || !(e[i].key[0] | e[i].key[1] | e[i].key[2] | e[i].key[3] | e[i].fo)) continue;
-        stage_ensure(src, hb, e[i].key, e[i].fo, &how);
+        tl_nowait = prep_nowait(); stage_ensure(src, hb, e[i].key, e[i].fo, &how); tl_nowait = 0;
         if (how == 1) { InterlockedIncrement64(&g_w_stages); InterlockedIncrement64(&g_var_known); }
     }
 }
@@ -1387,7 +1395,7 @@ static void job_prog(Job *j) {
         cont_learn(pc);
         LeaveCriticalSection(&g_sh_lock);
     }
-    if (D.has_gpl && !g_offline && gpl_sep() && !(fs && j->sshade) && stage_fits_universal(vs) && (!fs || stage_fits_universal(fs))) { int lh; stagelib_ensure(vs, 0, &lh); if (fs) stagelib_ensure(fs, 0, &lh); else stagelib_ensure(vs, 1, &lh); }      /* SMO_VK_GPL=2: a library per stage (a program without a fragment stage: both forms of its vertex stage) */
+    if (D.has_gpl && !g_offline && gpl_sep() && !(fs && j->sshade) && stage_fits_universal(vs) && (!fs || stage_fits_universal(fs))) { int lh; tl_nowait = prep_nowait(); stagelib_ensure(vs, 0, &lh); if (fs) stagelib_ensure(fs, 0, &lh); else stagelib_ensure(vs, 1, &lh); tl_nowait = 0; }      /* SMO_VK_GPL=2: a library per stage (a program without a fragment stage: both forms of its vertex stage) */
     else
     if (D.has_gpl && !g_offline && !j->prep) { int lh; pairlib_ensure(vs, fs, 1, fs ? j->sshade : 0, &lh); }      /* session 9: the pair's shaders compiled now, without pass formats; a draw links */
     if (!g_predict || j->prep) return;
@@ -1881,6 +1889,24 @@ static void scan_draw(Scan *s, unsigned prim) {
     g_scan_jobs++;
     LeaveCriticalSection(&g_sh_lock);
 }
+/* Render thread, per batch: is the look-ahead worth its reading now? Reading every list twice cost the render thread
+ * about 0.4 ms a frame in Cascade Kingdom (heaviest window 94 -> 102 fps without it), while in a settled scene it finds
+ * nothing. So after 300 frames in which it found nothing, no draw held the render thread and no worker made a stage or pipeline,
+ * it reads one frame in 8; any of these happening makes it read every frame again. A draw it does not see in time is
+ * made at the draw as without the look-ahead (a hold), which itself brings the reading back.
+ * SMO_VK_LOOKAHEAD_IDLE=0: every frame, as before. */
+static int scan_due(void) {
+    static int on = -1;
+    static LONG64 sig = -1, changed;
+    if (on < 0) { const char *e = getenv("SMO_VK_LOOKAHEAD_IDLE"); on = !(e && !atoi(e)); }
+    if (!on) return 1;
+    LONG64 f = (LONG64)nvn_front_frame_next(), s = g_scan_pipes + g_scan_jobs + g_w_stages + g_w_pipes + g_skip_n;
+    for (int i = 0; i < H_N; i++) s += g_hold_n[i];
+    if (s != sig) { sig = s; changed = f; }
+    if (f - changed < 300 || (f & 7) == 0) return 1;
+    g_scan_idle_skips++;
+    return 0;
+}
 static void scan_list(uint64_t handle, int depth, Scan *s) {
     size_t len = 0;
     uint8_t *data = nvn_front_list(handle, &len);
@@ -1939,6 +1965,7 @@ static void m4_report(void) {
     }
     if (D.has_gpl) printf("nvn_vk_gpl: mode %s; pipelines linked again with optimisation by the workers: %lld of %lld queued, %.0f ms of worker time\n", gpl_sep() ? "2 (a library per stage)" : "1 (a library per stage pair)", (long long)g_gpl_opt_n, (long long)g_gpl_opt_q, (double)g_gpl_opt_tk * 1000.0 / (double)fq.QuadPart);
     printf("nvn_vk_skip: shader_wait = %s; draws left out because a stage or pipeline was not ready: %lld in %lld frames (stage not ready %lld, pipeline not ready %lld)\n", skip_on() ? "skip (near a fight)" : "hold (the default)", (long long)g_skip_n, (long long)g_skip_frames, (long long)g_skip_stage, (long long)g_skip_pipe);
+    printf("nvn_vk_m4: look-ahead left out in settled frames (SMO_VK_LOOKAHEAD_IDLE): %lld batches\n", (long long)g_scan_idle_skips);
     if (g_pix_ready) printf("nvn_vk_prep: containers announced whole from the index: %lld because a pool was laid over their code, %lld because one of their programs was handed over (%lld of all these while IN A FIGHT), %lld variations queued; pools looked up: %lld found in the index, %lld not; programs handed over whose variation several files hold (no container named): %lld; header searches not made near a fight: %lld\n",
                             (long long)g_pix_ann_pool, (long long)g_pix_ann_prog, (long long)g_pix_ann_fight, (long long)g_pix_ann_vars, (long long)g_pix_pool_hit, (long long)g_pix_pool_miss, (long long)g_pix_ambiguous, (long long)g_cs_skipped);
     if (g_prep_state == 1 || g_prep_state == 2) { prep_line(g_prep_state == 2 ? "report (finished)" : "report (NOT finished)"); printf("nvn_vk_prep: fight frames that passed while it ran: %lld; times the render thread raised the workers' priority because it had to wait for one: %lld; loading-screen frames that also waited for the containers kept in memory: %lld, %.0f ms in all\n", (long long)g_prep_fight_frames, (long long)g_boosts, (long long)g_bar_keep_n, (double)g_bar_keep_tk * 1000.0 / (double)fq.QuadPart); }

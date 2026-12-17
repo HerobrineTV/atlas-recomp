@@ -9,9 +9,9 @@ Co-op over Steam: invite friends, everyone controls their own character in the s
    comes back (below). `runtime/coop_save.c`.
 3. **The other players in the level (done):** Mario, cap, animation, costume and captures of every player, the
    enemies shared by all, each player's name above them (below). `runtime/coop_player.c`, `runtime/coop_enemy.c`.
-4. **World sync (first part):** moons (multi moons too), purple coins, broken objects and everyone following the host
-   to another kingdom (below). `runtime/coop_world.c`. Moons and purple coins are shared in every kingdom. Still to
-   come: other world state (checkpoints, the Odyssey's state).
+4. **World sync (first part):** moons (multi moons too), purple coins, gold coins, broken objects, checkpoint flags and
+   everyone following the host to another kingdom (below). `runtime/coop_world.c`. Moons and purple coins are shared in
+   every kingdom. Still to come: other world state (the Odyssey's state).
 5. **Mods and versions (to do):**
    - *Missing mod notice:* when a joining player lacks a mod the host uses (or has one the host doesn't), both sides
      get a message that names the mod, instead of the game going out of sync.
@@ -248,6 +248,18 @@ same coin in their save (count and save request as the game does) and a coin wit
 are listed with their placement id when made. One that dies in a game is told to the others (`COOP_MSG_BREAK`), where
 the one with that id in the same stage goes away; what it held stays with the player who broke it. As in a game alone
 they are back when the stage is made again.
+
+**Gold coins:** placed coins and those of rings, rails and stacks (`Coin`, `Coin2D`, `Coin2DCity`, `CoinChameleon`) go
+the same way: one collected in a game goes away in the others (its value comes through the shared purse, so it is
+counted once). A group makes its coins with the group's placement id; the second, third ... with the same id get `#2`,
+`#3` ... in the order they are made, the same in every game. Only coins made with the stage are listed: those an enemy
+or a block lets fall are made later in the game where that happened. `SMO_WORLD_GOLD_AT=<stage frames>` (TEST) takes the first gold coin of the stage
+away in this game.
+
+**Checkpoint flags:** `GameDataFunction::setCheckpointId` (a flag reached) is watched; the others set the same flag (by
+its placement id) in their save and raise it (`CheckpointFlag::setAfter`), so it is on everyone's map to warp to
+(`COOP_MSG_CHECKPOINT`). A flag of a stage a game is not in waits until it goes there. `SMO_WORLD_CP_AT=<stage frames>`
+(TEST) reaches the first flag of the stage not yet reached.
 
 **Follow the host** (on by default): the host tells everyone its kingdom and stage (`COOP_MSG_WORLD`, every 3 s and
 when it changes). A client in another kingdom goes there as soon as the host is in that kingdom's home stage (where the

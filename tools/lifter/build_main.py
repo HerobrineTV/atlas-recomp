@@ -9,6 +9,8 @@ Flags and the bounded-time rule are ssbu-recomp's (tools/lifter/build_opt.py, GP
      -include header; the generated C is untouched);
   2. a file over TIME_LIMIT seconds is retried with the statement limit divided by 4, then 16;
   3. then the whole file at -O0.
+PC port: a few long functions that run once and that clang 9 needs minutes to optimise (COLD_SLOW, by symbol: the same in
+every game version) are `optnone` from the start, so their file does not run into the time limit first.
 Only files whose object is missing or older than the source (or funcs.h / runtime headers) are compiled.
 Prints counts, fallbacks and the slowest files; writes build/obj/main/_report.txt. Exit code 1 if any file fails.
 Environment: LLVM_ROOT (tools/toolchain.py: default C:/llvm-9.0.0, on Linux deps/llvm-9.0.0), RECOMP_OPT (-O1), RECOMP_OPTNONE_LINES (20000), RECOMP_TIME_LIMIT (180).
@@ -35,6 +37,41 @@ OPTNONE_LINES = int(os.environ.get('RECOMP_OPTNONE_LINES', '20000'))
 TIME_LIMIT = float(os.environ.get('RECOMP_TIME_LIMIT', '180'))
 BASE_FLAGS = ['-w', '-fno-strict-aliasing', '-I', RUNTIME, '-I', GEN]
 DEF = re.compile(r'^(?:static )?void (\w+)\((Ctx \*c(?:, uint64_t rp)?)\) \{$')
+# PC port: long functions that run once (loading, an error text) on which clang 9 -O2 spends minutes in one pass (SLP
+# vectorizer, loop unswitching, LICM), measured on 1.0.0 with the time per file: optimising them brings nothing in play.
+COLD_SLOW = (
+    '_ZNK2nn3nex7qResult19GetReturnCodeStringEv',            # 170 s (SLP vectorizer): its file ran into the limit
+    # 87 s (LICM), 57 s (loop unswitching): the two longest files left
+    '_ZN2al23RippleTextureController9initParamEPNS_11ParameterIoEPKNS_9ByamlIterEPNS_11IUseHioNodeEPNS_18GraphicsSystemInfoERKN4sead7Vector3IfEERKNSA_4QuatIfEE',
+    '_ZN3agl6detail12ShaderHolder10initializeEPN4sead10ArchiveResEPNS2_4HeapE',
+)
+BASE = int(os.environ.get('RECOMP_BASE', '0x7100000000'), 16)
+
+
+def cold_slow_names():
+    """The lifted names (f_<address>) of COLD_SLOW in this game version: from the function list's symbols (1.0.0) or the
+    symbols matched to the update (functions/symbol_map.tsv)."""
+    want, out = set(COLD_SLOW), set()
+    try:
+        with open(T.build('functions', 'main_functions.tsv'), encoding='utf-8') as f:
+            for line in f:
+                col = line.rstrip('\n').split('\t')
+                if len(col) > 5 and want & set(col[5].split('|')):
+                    out.add('f_%x' % (BASE + int(col[0], 16)))
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(T.build('functions', 'symbol_map.tsv'), encoding='utf-8') as f:
+            for line in f:
+                col = line.rstrip('\n').split('\t')
+                if len(col) > 1 and col[0] in want:
+                    out.add('f_%x' % (BASE + int(col[1], 16)))
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+COLD = cold_slow_names()
 
 
 def function_sizes(path):
@@ -54,7 +91,7 @@ def function_sizes(path):
 
 
 def optnone_header(src, obj, limit):
-    big = [(n, name, params) for n, name, params in function_sizes(src) if n > limit]
+    big = [(n, name, params) for n, name, params in function_sizes(src) if n > limit or name in COLD]
     path = obj[:-4] + '.optnone.h'
     if not big:
         if os.path.exists(path):
@@ -94,7 +131,8 @@ def compile_file(name):
         code, out, secs = run_limited(cmd, TIME_LIMIT)
         total += secs
         if code is not None:
-            note = ('%d function(s) over %d statements unoptimised (%d statements)' % (count, limit, lines)) if count else ''
+            note = ('%d function(s) over %d statements or slow to optimise (COLD_SLOW) unoptimised (%d statements)'
+                    % (count, limit, lines)) if count else ''
             return name, code, out, total, note
     cmd = [CLANG, '-c'] + TC.TARGET + ['-O0'] + EXTRA + BASE_FLAGS + [src, '-o', obj]
     t = time.time()

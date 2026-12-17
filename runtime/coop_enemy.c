@@ -57,6 +57,8 @@ typedef struct {
     DWORD hacked_until;                                     /* captured here until then (and 2 s after) */
     int noclip;                                             /* kept running off screen (owned here, others near) */
     int we_clipped_off;                                     /* its clipping was on and we turned it off */
+    int was_remote;                                         /* run elsewhere until the last frame */
+    int heavy;                                              /* a Chain Chomp: a bigger margin before it changes owner */
 } Enemy;
 
 static Enemy g_en[MAX_EN];
@@ -85,7 +87,7 @@ static int g_nin_claim;
 
 static struct {
     uint64_t get_trans, get_quat, set_trans, set_quat, start_action, exist_action, action_name, is_alive, get_frame,
-             set_frame, model_name, has_model, vel_zero, del_effects, effect_keeper, no_clip, clip, is_no_clip;
+             set_frame, model_name, has_model, vel_zero, del_effects, effect_keeper, no_clip, clip, is_no_clip, reset_pos;
 } F;
 
 /* ---- the list */
@@ -130,7 +132,8 @@ void coop_enemy_stage_made(Ctx *c) {
         if (not_shared(m)) continue;
         for (const char *s = m ? m : "?"; *s; s++) g_build_hash = (g_build_hash ^ (uint8_t)*s) * 16777619u;
         g_build_hash = (g_build_hash ^ '|') * 16777619u;
-        g_en[g_nen].actor = g_build[i]; g_en[g_nen].owner = NOBODY; put(g_build[i], g_nen); g_nen++;
+        g_en[g_nen].actor = g_build[i]; g_en[g_nen].owner = NOBODY; g_en[g_nen].heavy = m && strstr(m, "Wanwan") != NULL;
+        put(g_build[i], g_nen); g_nen++;
     }
     g_hash = g_build_hash ^ (uint32_t)g_nen;
     g_nbuild = 0; g_build_hash = 2166136261u;
@@ -230,7 +233,10 @@ static void arbitrate(Ctx *c, DWORD now, const int *idx, float (*pos)[3], int n)
             }
             if (getenv("SMO_ENEMY_DEBUG") && g_frame % 240 == 0)
                 printf("coop: enemy %d owner %d alive %d: nearest player %d at %.0f, owner at %.0f\n", i, e->owner, alive, idx[best], bd, od);
-            if (here < 0 || (best != here && od - bd > SWITCH_MARGIN && now - e->switched > 1000)) {
+            /* a Chain Chomp on its chain does not change owner for every step: its body and chain are set up again on
+             * each change (see the takeover below), so it changes only when the other player is clearly nearer */
+            float margin = e->heavy ? SWITCH_MARGIN * 3 : SWITCH_MARGIN; DWORD hold = e->heavy ? 5000 : 1000;
+            if (here < 0 || (best != here && od - bd > margin && now - e->switched > hold)) {
                 e->owner = (uint8_t)idx[best]; e->switched = now; e->told = 0; e->placed = 0;
                 g_owners_dirty = 1;
             }
@@ -352,6 +358,20 @@ void coop_enemy_tick(Ctx *c) {
     if (hacked >= 0 && g_en[hacked].owner != g_me) claim(hacked);
     if (arbiter == g_me) arbitrate(c, now, idx, pos, n);
     apply(c);
+    /* taken over: the actor was placed by hand (updatePoseTrans) while another game ran it, and its collider still
+     * remembers where it stood before. Run here again with that, a heavy one (the Chain Chomp) fell through the floor:
+     * its collision is set up again where it is now (al::resetPosition), without speed. */
+    for (int i = 0; i < g_nen; i++) {
+        Enemy *e = &g_en[i];
+        int r = remote(e);
+        if (e->was_remote && !r && F.reset_pos && (gcall(c, F.is_alive, e->actor, 0, 0, 0) & 1)) {
+            const float *p = (const float *)(uintptr_t)gcall(c, F.get_trans, e->actor, 0, 0, 0);
+            float at[3]; if (p) { memcpy(at, p, 12); gcall(c, F.reset_pos, e->actor, (uint64_t)(uintptr_t)at, 0, 0); }
+            if (F.vel_zero) gcall(c, F.vel_zero, e->actor, 0, 0, 0);
+            if (getenv("SMO_ENEMY_DEBUG")) printf("coop: enemy %d runs here again: position reset\n", i);
+        }
+        e->was_remote = r;
+    }
     /* an enemy runs off screen too while others are near: the game stops actors out of view, and the others would see it
      * stand still in whatever it was doing; a copy is placed only while it moves, so it is never stopped either */
     if (F.no_clip && F.clip && F.is_no_clip)
@@ -478,6 +498,7 @@ void coop_enemy_install(void) {
     F.model_name = modapi_symbol("_ZN2al12getModelNameEPKNS_9LiveActorE");
     F.has_model = modapi_symbol("_ZN2al12isExistModelEPKNS_9LiveActorE");
     F.vel_zero = modapi_symbol("_ZN2al15setVelocityZeroEPNS_9LiveActorE");
+    F.reset_pos = modapi_symbol("_ZN2al13resetPositionEPNS_9LiveActorERKN4sead7Vector3IfEE");
     F.del_effects = modapi_symbol("_ZN2al15deleteEffectAllEPNS_16IUseEffectKeeperE");
     F.effect_keeper = modapi_symbol("_ZNK2al9LiveActor15getEffectKeeperEv");
     F.no_clip = modapi_symbol("_ZN2al18invalidateClippingEPNS_9LiveActorE");

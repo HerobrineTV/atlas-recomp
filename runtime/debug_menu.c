@@ -26,6 +26,8 @@
 #include <psapi.h>
 #include "gfx_options.h"
 
+int coop_join_screen(char *head, size_t hc, char *l1, size_t c1, char *l2, size_t c2, float *prog);   /* coop_save.c */
+
 void display_toggle_fullscreen(void);                         /* display.c, window thread */
 void smo_capture_request(void);                               /* nvn_vk_draw.c */
 void nvn_vk_set_present(int present);                         /* nvn_vk.c: 0 clock, 1 vsync, 2 off, 3 mailbox */
@@ -228,11 +230,35 @@ static const int k_aniso[] = {0, 2, 4, 8, 16};
 static const float k_scale[] = {0.25f, 0.5f, 0.75f, 1.0f};
 static const char *const k_unf[] = {"Keep running", "Pause game", "Run muted"};
 
-enum { E_OVERLAY, E_CORNER, E_VSYNC, E_WAIT, E_ANISO, E_SCALE, E_VOLUME, E_UNF, E_MCAM, E_MSENS, E_MINV, E_FULL, E_SHOT, E_SAVE, E_CLOSE, E_COUNT };
+enum { E_OVERLAY, E_CORNER, E_VSYNC, E_WAIT, E_ANISO, E_SCALE, E_VOLUME, E_UNF, E_MCAM, E_MSENS, E_MINV, E_PAD, E_FULL, E_SHOT, E_SAVE, E_CLOSE, E_COUNT };
 static const char *const k_label[E_COUNT] = {"Performance overlay", "Overlay position", "VSync", "Missing shader", "Anisotropic filtering",
-    "Resolution scale", "Volume", "When in background", "Mouse camera", "Mouse sensitivity", "Invert mouse Y", "Toggle fullscreen (F11)", "Screenshot (F12)",
-    "Save settings", "Close"};
-static const char *const k_group[E_COUNT] = {"PERFORMANCE", NULL, "GRAPHICS", NULL, NULL, NULL, "AUDIO & INPUT", NULL, NULL, NULL, NULL, "TOOLS", NULL, NULL, NULL};
+    "Resolution scale", "Volume", "When in background", "Mouse camera", "Mouse sensitivity", "Invert mouse Y", "Controller (player 1)",
+    "Toggle fullscreen (F11)", "Screenshot (F12)", "Save settings", "Close"};
+static const char *const k_group[E_COUNT] = {"PERFORMANCE", NULL, "GRAPHICS", NULL, NULL, NULL, "AUDIO & INPUT", NULL, NULL, NULL, NULL, NULL, "TOOLS", NULL, NULL, NULL};
+/* PC port: which pad is player 1 (controllers.ini [players] player1 = <GUID> | auto); nnpad_sdl.c reloads the file within a
+ * second and hands the slot over. Automatic = the first pad that comes (shared with the keyboard). */
+int nnpad_devices(char (*names)[80], char (*guids)[40], int max);
+const char *nnpad_player_guid(int p);
+static char g_pad_choice[40];                /* what was chosen last ("" = automatic): shown until the file is read again */
+static int g_pad_chosen;
+static void pad_value(char *out, size_t cap) {
+    char names[8][80], guids[8][40];
+    int n = nnpad_devices(names, guids, 8);
+    const char *cur = g_pad_chosen ? g_pad_choice : nnpad_player_guid(0);
+    if (!cur[0]) { snprintf(out, cap, n ? "Automatic" : "Automatic (none connected)"); return; }
+    for (int i = 0; i < n; i++) if (!_stricmp(guids[i], cur)) { snprintf(out, cap, "%.40s", names[i]); return; }
+    snprintf(out, cap, "Not connected");
+}
+static void pad_step(int dir) {
+    char names[8][80], guids[8][40], p[MAX_PATH];
+    int n = nnpad_devices(names, guids, 8), at = 0;
+    const char *cur = g_pad_chosen ? g_pad_choice : nnpad_player_guid(0);
+    for (int i = 0; i < n; i++) if (cur[0] && !_stricmp(guids[i], cur)) at = i + 1;
+    at = (at + dir + n + 1) % (n + 1);
+    snprintf(g_pad_choice, sizeof g_pad_choice, "%s", at ? guids[at - 1] : ""); g_pad_chosen = 1;
+    ini_set(cfg_path("controllers.ini", p, sizeof p), "players", "player1", at ? guids[at - 1] : "auto");
+    note(at ? "Player 1 uses this controller (saved)" : "Player 1: the first controller that comes (saved)");
+}
 
 static int idx_of_aniso(int a) { for (int i = 0; i < 5; i++) if (k_aniso[i] == a) return i; return 0; }
 static int idx_of_scale(float s) { int b = 3; for (int i = 0; i < 4; i++) if (fabsf(k_scale[i] - s) < 0.01f) b = i; return b; }
@@ -250,6 +276,7 @@ static void value_text(int e, char *out, size_t cap) {
     case E_MCAM: snprintf(out, cap, "%s", nnpad_mouse_camera() ? "On" : "Off"); break;
     case E_MSENS: snprintf(out, cap, "%.1f", nnpad_mouse_sensitivity()); break;
     case E_MINV: snprintf(out, cap, "%s", nnpad_mouse_invert() ? "On" : "Off"); break;
+    case E_PAD: pad_value(out, cap); break;
     default: out[0] = 0;
     }
 }
@@ -266,8 +293,9 @@ static void change(int e, int dir) {      /* window thread */
     case E_VOLUME: g_volume += dir * 10; if (g_volume < 0) g_volume = 0; if (g_volume > 100) g_volume = 100; smo_audio_set_volume(g_volume); break;
     case E_UNF: go->unfocused = (go->unfocused + 3 + dir) % 3; break;
     case E_MCAM: nnpad_mouse_set(!nnpad_mouse_camera(), nnpad_mouse_sensitivity(), nnpad_mouse_invert()); break;
-    case E_MSENS: { float s = nnpad_mouse_sensitivity() + 0.1f * (float)dir; if (s < 0.1f) s = 0.1f; if (s > 5.0f) s = 5.0f; nnpad_mouse_set(nnpad_mouse_camera(), s, nnpad_mouse_invert()); break; }
+    case E_MSENS: { float s = nnpad_mouse_sensitivity() + 0.1f * (float)dir; if (s < 0.1f) s = 0.1f; if (s > 10.0f) s = 10.0f; nnpad_mouse_set(nnpad_mouse_camera(), s, nnpad_mouse_invert()); break; }
     case E_MINV: nnpad_mouse_set(nnpad_mouse_camera(), nnpad_mouse_sensitivity(), !nnpad_mouse_invert()); break;
+    case E_PAD: pad_step(dir); break;
     default: break;
     }
     InterlockedExchange(&g_dirty, 1);
@@ -393,6 +421,31 @@ static void text(HDC dc, int x, int y, COLORREF c, const char *fmt, ...) {
     char buf[256]; va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
     SetTextColor(dc, c); TextOutA(dc, x, y, buf, (int)strlen(buf));
 }
+/* the boxes' look, after the game's own menus: a night-blue to violet panel, a gold frame with a thin inner line and
+ * small gold corner diamonds */
+static void odyssey_frame(HDC dc, int pw, int ph, double k) {
+    for (int y = 0; y < ph; y++) {                               /* top: deep night blue, bottom: violet */
+        float t = ph > 1 ? (float)y / (float)(ph - 1) : 0;
+        fill(dc, 0, y, pw, 1, RGB((int)(16 + 26 * t), (int)(18 + 6 * t), (int)(46 + 30 * t)));
+    }
+    int b = (int)(3 * k) > 2 ? (int)(3 * k) : 2, in = b + (int)(3 * k) + 1;
+    COLORREF gold = RGB(246, 185, 59), pale = RGB(150, 120, 70);
+    fill(dc, 0, 0, pw, b, gold); fill(dc, 0, ph - b, pw, b, gold); fill(dc, 0, 0, b, ph, gold); fill(dc, pw - b, 0, b, ph, gold);
+    fill(dc, in, in, pw - 2 * in, 1, pale); fill(dc, in, ph - in - 1, pw - 2 * in, 1, pale);
+    fill(dc, in, in, 1, ph - 2 * in, pale); fill(dc, pw - in - 1, in, 1, ph - 2 * in, pale);
+    int d = (int)(5 * k) > 3 ? (int)(5 * k) : 3;
+    int cx[4] = { in, pw - in - 1, in, pw - in - 1 }, cy[4] = { in, in, ph - in - 1, ph - in - 1 };
+    for (int i = 0; i < 4; i++) for (int r = -d; r <= d; r++) { int half = d - (r < 0 ? -r : r); fill(dc, cx[i] - half, cy[i] + r, 2 * half + 1, 1, gold); }
+}
+static HFONT heading_font(int px) {                             /* round and heavy, as the game's titles; Segoe UI where it is missing */
+    HFONT f = CreateFontA(-px, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Arial Rounded MT Bold");
+    char face[64] = ""; HDC dc = CreateCompatibleDC(NULL);
+    if (f && dc) { HGDIOBJ o = SelectObject(dc, f); GetTextFaceA(dc, sizeof face, face); SelectObject(dc, o); }
+    if (dc) DeleteDC(dc);
+    if (f && !_stricmp(face, "Arial Rounded MT Bold")) return f;
+    if (f) DeleteObject(f);
+    return CreateFontA(-px, 0, 0, 0, FW_BLACK, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+}
 static void graph(HDC dc, int x, int y, int w, int h) {
     fill(dc, x, y, w, h, RGB(24, 28, 52));
     HPEN line16 = CreatePen(PS_DOT, 1, RGB(80, 90, 140));
@@ -415,10 +468,12 @@ static void graph(HDC dc, int x, int y, int w, int h) {
 int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, const DbgInfo *in, int *w, int *h, int *x, int *y) {
     settings_init();
     int open = g_open, mode = g_overlay, keys = g_keys && !g_open;
-    int pop = !open && !keys && g_pop_until && g_npop;          /* an achievement pop-up: instead of the overlay for five seconds */
-    int hint = !open && !keys && !pop && !mode && g_hint[0];
-    if (pop) mode = 0;
-    if (!open && !mode && !keys && !pop && !hint) return 0;
+    char jh[96], j1[160], j2[160]; float jp = -1;
+    int join = !open && !keys && coop_join_screen(jh, sizeof jh, j1, sizeof j1, j2, sizeof j2, &jp);   /* the joining screen */
+    int pop = !open && !keys && !join && g_pop_until && g_npop;          /* an achievement pop-up: instead of the overlay for five seconds */
+    int hint = !open && !keys && !pop && !join && !mode && g_hint[0];
+    if (pop || join) mode = 0;
+    if (!open && !mode && !keys && !pop && !hint && !join) return 0;
     const char *modl[24]; int nmod = keys ? exefs_keybind_lines(modl, 24) : 0;
     if (g_note_until && GetTickCount64() > g_note_until) { g_note_until = 0; g_note[0] = 0; }
     double k = win_h / 1080.0; if (k < 0.7) k = 0.7; if (k > 2.0) k = 2.0;
@@ -429,7 +484,8 @@ int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, co
         pw = (int)(470 * k);
         ph = pad + (lh + (int)(4 * k)) * 2 + (int)(60 * k) + lh * (3 + (gfx_options()->interp ? 1 : 0)) + groups * (lh + (int)(6 * k)) + lh * E_COUNT + (g_note[0] ? lh + (int)(4 * k) : 0) + lh * 2 + pad;
     }
-    else if (pop) { pw = (int)(460 * k); ph = pad * 2 + lh * 3 + (int)(6 * k); }
+    else if (join) { pw = (int)(620 * k); ph = pad * 3 + (int)(lh * 1.6) + lh + (int)(18 * k) + lh + (int)(14 * k); }
+    else if (pop) { pw = (int)(480 * k); ph = pad * 2 + lh * 3 + (int)(10 * k); }
     else if (keys) { pw = (int)(640 * k); ph = pad * 2 + lh * (2 + 13 + 1 + 3 + (nmod ? 1 + (nmod + 1) / 2 : 0)) + (int)(20 * k); }
     else if (hint) { pw = (int)(330 * k); ph = pad * 2 + lh; }
     else if (mode == 1) { pw = (int)(190 * k); ph = pad * 2 + lh; }
@@ -444,19 +500,34 @@ int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, co
     if (!bm) { if (dc) DeleteDC(dc); return 0; }
     HGDIOBJ oldbm = SelectObject(dc, bm);
     HFONT f = CreateFontA(-fs, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-    HFONT fb = CreateFontA(-(int)(fs * 1.15), 0, 0, 0, FW_HEAVY, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+    HFONT fb = heading_font((int)(fs * 1.15));
     HGDIOBJ oldf = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT);
-    fill(dc, 0, 0, pw, ph, RGB(20, 22, 48));
-    fill(dc, 0, 0, pw, (int)(3 * k) > 1 ? (int)(3 * k) : 1, RGB(246, 185, 59));
+    odyssey_frame(dc, pw, ph, k);
     COLORREF white = RGB(245, 240, 228), dim = RGB(170, 175, 205), gold = RGB(246, 185, 59), green = RGB(110, 220, 150), red = RGB(235, 90, 100);
     COLORREF fpsc = g_fps >= 57 ? green : g_fps >= 45 ? gold : red;
     int cy = pad;
     if (hint) {
-        fill(dc, 0, 0, (int)(6 * k), ph, gold);
         textu(dc, pad + (int)(8 * k), cy, white, g_hint);
+    } else if (join) {
+        HFONT fh = heading_font((int)(fs * 1.6));
+        int tx = pad + (int)(10 * k), bw = pw - 2 * tx, bh = (int)(14 * k);
+        SelectObject(dc, fh); textu(dc, tx, cy, gold, jh); cy += (int)(lh * 1.6) + (int)(4 * k);
+        SelectObject(dc, fb); textu(dc, tx, cy, white, j1); cy += lh + (int)(10 * k);
+        if (jp >= 0) {                                           /* the progress bar: gold in a dark groove */
+            if (jp > 1) jp = 1;
+            fill(dc, tx, cy, bw, bh, RGB(10, 10, 30)); fill(dc, tx, cy, bw, 1, RGB(150, 120, 70)); fill(dc, tx, cy + bh - 1, bw, 1, RGB(150, 120, 70));
+            int fw = (int)((bw - 4) * jp);
+            if (fw > 0) { fill(dc, tx + 2, cy + 2, fw, bh - 4, gold); fill(dc, tx + 2, cy + 2, fw, (bh - 4) / 3, RGB(255, 225, 140)); }
+        } else {                                                 /* no progress known: a gold dot running along */
+            int dots = 12, on = (int)((GetTickCount64() / 120) % dots), step = bw / dots;
+            for (int i = 0; i < dots; i++) fill(dc, tx + i * step + step / 3, cy + bh / 3, bh / 2, bh / 2, i == on ? gold : RGB(70, 60, 90));
+        }
+        cy += bh + (int)(8 * k);
+        SelectObject(dc, f); textu(dc, tx, cy, dim, j2);
+        SelectObject(dc, fb);
+        DeleteObject(fh);
     } else if (pop) {
-        fill(dc, 0, 0, (int)(6 * k), ph, gold);
         SelectObject(dc, f); textu(dc, pad + (int)(8 * k), cy, gold, g_pop[0].h[0] ? g_pop[0].h : "ACHIEVEMENT UNLOCKED"); cy += lh + (int)(2 * k);
         SelectObject(dc, fb); textu(dc, pad + (int)(8 * k), cy, white, g_pop[0].t); cy += lh + (int)(4 * k);
         SelectObject(dc, f); textu(dc, pad + (int)(8 * k), cy, dim, g_pop[0].d);
@@ -538,6 +609,7 @@ int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, co
     if (open) { *x = m; *y = m; }               /* the menu always top left (the mouse rectangles above assume it) */
     else if (keys) { *x = (win_w - pw) / 2; *y = (win_h - ph) / 2; }
     else if (pop) { *x = (win_w - pw) / 2; *y = m * 2; }
+    else if (join) { *x = (win_w - pw) / 2; *y = win_h * 2 / 3 - ph / 2; }   /* the joining screen: centred, below the middle */
     else { *x = (g_corner & 1) ? win_w - pw - m : m; *y = (g_corner & 2) ? win_h - ph - m : m; }
     if (open) { OffsetRect(&g_panel_rc, m - pad, m - pad); for (int e = 0; e < E_COUNT; e++) OffsetRect(&g_item_rc[e], m - pad, m - pad); }
     {   /* TEST: SMO_DBG_DUMP=<file.bmp> writes the picture once, after 40 pictures (about 10 s) */
@@ -622,8 +694,19 @@ int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int wi
     *w = pw; *h = ph;
     return 1;
 }
-int dbg_dirty(void) { return g_dirty; }
-int dbg_visible(void) { settings_init(); popup_poll(); return g_open || g_overlay || g_keys || (g_pop_until && g_npop) || g_hint[0]; }
+/* the joining screen changes on its own (its progress, its running dot): drawn again every tenth of a second */
+static int join_shown(void) {
+    char a[96], b[160], c[160]; float p;
+    return !g_open && !g_keys && coop_join_screen(a, sizeof a, b, sizeof b, c, sizeof c, &p);
+}
+int dbg_dirty(void) {
+    static ULONGLONG last;
+    if (g_dirty) return 1;
+    ULONGLONG now = GetTickCount64();
+    if (now - last >= 100 && join_shown()) { last = now; return 1; }
+    return 0;
+}
+int dbg_visible(void) { settings_init(); popup_poll(); return g_open || g_overlay || g_keys || (g_pop_until && g_npop) || g_hint[0] || join_shown(); }
 /* coop.c / smo_online.c: a pop-up of the session (someone joined, left, ...): five seconds, as an achievement's */
 void dbg_toast(const char *heading, const char *title, const char *text) {
     lock();

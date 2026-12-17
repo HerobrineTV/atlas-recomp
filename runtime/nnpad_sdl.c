@@ -178,7 +178,7 @@ static const char *const g_default_ini =
 "\r\n"
 "[mouse]\r\n"
 "; camera = on: the mouse turns the camera (the right stick of the keyboard's player). While the game window has the focus the\r\n"
-"; pointer is hidden and held in the window; hold ALT to get it back. sensitivity: 0.1 .. 5. invert_y: on = mouse up looks down.\r\n"
+"; pointer is hidden and held in the window; hold ALT to get it back. sensitivity: 0.1 .. 10. invert_y: on = mouse up looks down.\r\n"
 "camera = on\r\n"
 "sensitivity = 1.0\r\n"
 "invert_y = off\r\n"
@@ -329,7 +329,7 @@ static void cfg_parse(Cfg *c, char *text) {
             else for (int i = 0; i < 26; i++) if (!_stricmp(key, g_kbn[i])) c->kb_vk[i] = parse_vk(val);
         } else if (sect == 6) {
             if (!_stricmp(key, "camera")) c->mouse_cam = parse_bool(val);
-            else if (!_stricmp(key, "sensitivity")) { float f = (float)atof(val); c->mouse_sens = f < 0.1f ? 0.1f : f > 5.0f ? 5.0f : f; }
+            else if (!_stricmp(key, "sensitivity")) { float f = (float)atof(val); c->mouse_sens = f < 0.1f ? 0.1f : f > 10.0f ? 10.0f : f; }
             else if (!_stricmp(key, "invert_y")) c->mouse_inv = parse_bool(val);
         } else if (sect == 5) {
             if (!_stricmp(key, "amiibo_menu")) c->hk_vk = parse_vk(val);
@@ -440,6 +440,7 @@ static const char *type_name(int t) {
     static const char *const n[] = {"unknown", "standard", "Xbox 360", "Xbox One", "PS3", "PS4", "PS5", "Switch Pro", "Joy-Con left", "Joy-Con right", "Joy-Con pair", "GameCube"};
     return t >= 0 && t < (int)(sizeof n / sizeof n[0]) ? n[t] : "other";
 }
+static void pads_publish(const Dev *d);
 static void dev_add(SDL_JoystickID id) {
     Dev *d = NULL;
     for (int i = 0; i < MAXDEV && !d; i++) if (!g_dev[i].used) d = &g_dev[i];
@@ -465,10 +466,38 @@ static void dev_add(SDL_JoystickID id) {
     d->wireless = SDL_GetJoystickConnectionState(d->js) == SDL_JOYSTICK_CONNECTION_WIRELESS;
     d->slot = assign_slot(d);
     if (d->slot >= 0) { remember(d->guid, d->slot); apply_player_index(d); }
+    if (!d->virt) pads_publish(d);
+    if (g_init_ms && GetTickCount64() - g_init_ms > 3000) {   /* plugged in while the game runs: say so */
+        void dbg_toast(const char *heading, const char *title, const char *text);
+        char t[120]; snprintf(t, sizeof t, d->slot >= 0 ? "Player %d" : "No free player", d->slot + 1);
+        dbg_toast("CONTROLLER", d->name, t);
+    }
     say("nn::pad: connected \"%s\" (%s, %s%s) GUID %s -> %s", d->name, d->gp ? "gamepad" : "joystick WITHOUT mapping (guessed layout)", d->gp ? type_name(d->gtype) : "raw",
         d->has_gyro ? ", gyro" : "", d->guid, d->slot >= 0 ? "player " : "no free slot\n");
     if (d->slot >= 0) say("%d\n", d->slot + 1);
 }
+/* PC port: the pads seen so far, for the launcher's controller choice: <config>\pads.txt, "GUID<TAB>name" per line. Pads
+ * seen at earlier starts stay in the list. */
+static void pads_publish(const Dev *d) {
+    char path[MAX_PATH]; snprintf(path, sizeof path, "%s", g_cfg.path);
+    char *s = strrchr(path, '\\'); if (!s) return;
+    snprintf(s + 1, sizeof path - (size_t)(s + 1 - path), "pads.txt");
+    char *old = read_file(path, NULL);
+    if (old && strstr(old, d->guid)) { free(old); return; }
+    FILE *f = fopen(path, "ab");
+    if (f) { fprintf(f, "%s\t%s\r\n", d->guid, d->name); fclose(f); }
+    free(old);
+}
+int nnpad_devices(char (*names)[80], char (*guids)[40], int max) {      /* debug_menu.c: the pads connected now */
+    int n = 0;
+    lock();
+    for (int i = 0; i < MAXDEV && n < max; i++) if (g_dev[i].used && !g_dev[i].ignored && !g_dev[i].virt) {
+        snprintf(names[n], 80, "%s", g_dev[i].name); snprintf(guids[n], 40, "%s", g_dev[i].guid); n++;
+    }
+    unlock();
+    return n;
+}
+const char *nnpad_player_guid(int p) { return p >= 0 && p < 8 ? g_cfg.pguid[p] : ""; }      /* "" = auto */
 static void dev_remove(Dev *d) {
     if (d->used && !d->ignored) {
         if (d->gp) { SDL_RumbleGamepad(d->gp, 0, 0, 0); SDL_CloseGamepad(d->gp); } else if (d->js) SDL_CloseJoystick(d->js);
@@ -528,6 +557,9 @@ int nnpad_init(void) {
     cfg_load(1);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");     /* the game's own focus rule decides (nnhid.c devices_live) */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    /* PC port: hot-plug. Without SDL's video part nothing pumps the Windows messages of SDL's device-notification window, so
+     * a pad plugged in while the game ran was never seen (no "connected" line). Its own thread gets them. */
+    SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
     SDL_SetJoystickEventsEnabled(false); SDL_SetGamepadEventsEnabled(false);       /* state is read directly; events would only fill a queue */
     g_sdl_ok = 1;

@@ -255,10 +255,27 @@ def all_settings():
     mouse = dict(MOUSE_DEFAULTS, **{k.lower(): v for k, v in c.get('mouse', {}).items() if k.lower() in MOUSE_DEFAULTS})
     pad = dict(PAD_DEFAULTS, **{k.lower(): v for k, v in c.get('general', {}).items() if k.lower() in PAD_DEFAULTS})
     hot = c.get('hotkeys', {})
+    players = {k.lower(): v for k, v in c.get('players', {}).items()}
     return {'graphics': graphics, 'keyboard': kb, 'mouse': mouse, 'pad': pad,
+            'players': {'player1': players.get('player1', 'auto')}, 'pads': known_pads(),
             'hotkeys': {'amiibo_menu': hot.get('amiibo_menu', 'F2'), 'amiibo_menu_pad': hot.get('amiibo_menu_pad', 'STICK_L+STICK_R'), 'debug_menu': hot.get('debug_menu', 'F1'),
                         'keys_overlay': hot.get('keys_overlay', 'F3'), 'console': hot.get('console', 'F9')},
             'modkeys': mod_keybinds(), 'launcher': settings()}
+
+
+def known_pads():
+    """[{'guid', 'name'}] of the controllers the game has seen (config/pads.txt, written by the runtime's nnpad_sdl.c)."""
+    out, seen = [], set()
+    try:
+        with open(os.path.join(CONFIG, 'pads.txt'), encoding='utf-8', errors='replace') as f:
+            for line in f:
+                guid, _, name = line.rstrip('\r\n').partition('\t')
+                if re.fullmatch(r'[0-9a-fA-F]{32}', guid) and guid.lower() not in seen:
+                    seen.add(guid.lower())
+                    out.append({'guid': guid, 'name': name.strip() or guid})
+    except OSError:
+        pass
+    return out
 
 
 def mod_keybinds():
@@ -288,7 +305,13 @@ def set_setting(group, key, value):
         if not re.fullmatch(r'[A-Za-z0-9_.+\- ]{0,40}', value):
             raise ValueError('invalid value')
         ini_set(os.path.join(CONFIG, 'controllers.ini'), sect, key, value)
-    elif group.startswith('modkeys:'):                 # a converted mod's button: another button, or a key
+    elif group == 'players':                           # which controller is player 1: a GUID from pads.txt, or auto
+        if key != 'player1':
+            raise ValueError('unknown setting %s' % key)
+        if value.lower() != 'auto' and not re.fullmatch(r'[0-9a-fA-F]{32}', value):
+            raise ValueError('invalid controller')
+        ini_set(os.path.join(CONFIG, 'controllers.ini'), 'players', key, value)
+    elif group.startswith('modkeys:'):                # a converted mod's button: another button, or a key
         mid = safe_id(group[8:])
         p = os.path.join(MODS, mid, 'exefs', 'keybinds.ini')
         btns = mod_keybinds().get(mid, {}).get('buttons', {})

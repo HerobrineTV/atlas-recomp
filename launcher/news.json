@@ -1,5 +1,21 @@
 [
  {
+  "title": "0.8 Co-op: joining, shared world & a nicer look",
+  "date": "2026-12-17",
+  "text": "Joining an online game is clearer and safer: a joining screen, the host's save always arrives complete, and a player who joins in the middle of a level switches to the host's game by itself. Moons, multi moons, purple coins and broken objects are now shared.",
+  "items": [
+   "Joining screen with progress; the host saves first, so you get the game as it is now",
+   "The host's save is sent in steps and asked for again if something is missing",
+   "Joining in a level: after a short countdown the game loads the host's file by itself (your own save is kept safe)",
+   "Online menu from the pause menu (X / keyboard C, or F4): your game is saved first",
+   "Shared: all moons in every kingdom (multi moons count 3), purple coins, broken rocks, walls, crates and blocks",
+   "Name and cap above captured enemies (not in hide and seek); a chained enemy no longer falls through the floor when another player is near",
+   "Controllers plugged in while playing work at once; choose the controller for player 1 in Settings",
+   "Mouse: faster turning possible (sensitivity up to 10), the cursor stays in the window",
+   "Info boxes in a new look"
+  ]
+ },
+ {
   "title": "0.7.1 Safer updates & faster Cascade Kingdom",
   "date": "2026-12-17",
   "text": "The launcher's updater checks a release fully before it changes anything and puts everything back if a step fails. The game's main thread no longer waits for the render thread when the game makes its render targets again each frame.",

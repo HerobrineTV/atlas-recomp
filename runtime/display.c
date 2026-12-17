@@ -136,6 +136,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (dbg_menu_open() && m == WM_NCHITTEST) return HTCLIENT;
     }
     if (m == WM_SIZE) guide_on_size();
+    /* PC port: nnhid.c keeps the pointer inside the window while the mouse is the camera (ClipCursor); losing the focus or
+     * holding ALT lets it go at once, also when no mouse sample comes (a pad in use) */
+    if ((m == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE) || m == WM_KILLFOCUS || ((m == WM_SYSKEYDOWN || m == WM_KEYDOWN) && w == VK_MENU)) ClipCursor(NULL);
     {   /* PC port: while the mouse is the camera (nnhid.c), no pointer and no dragging of the borderless window */
         int hid_mouse_captured(void);
         if (hid_mouse_captured()) {

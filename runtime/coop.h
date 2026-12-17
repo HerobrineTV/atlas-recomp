@@ -37,6 +37,9 @@ enum {
     COOP_MSG_WORLD_FIRST  = 0x300,   /* stage 4: stage / kingdom changes, moons, world state */
     COOP_MSG_MOON         = 0x300,   /*   a moon a player got (coop_world.c), reliable */
     COOP_MSG_WORLD,                  /*   host: its kingdom and stage, for "follow the host" */
+    COOP_MSG_COIN,                   /*   a purple coin (CoinCollect) a player got (coop_world.c), reliable */
+    COOP_MSG_MOONS,                  /*   all moons a game has (a bit each), every 5 s: none is missed (coop_world.c) */
+    COOP_MSG_BREAK,                  /*   an object broken in a stage (a brick, a rock, a crate ...): gone for all (coop_world.c) */
     COOP_MSG_MODE_FIRST   = 0x400,   /* game-mode events (hide and seek: roles, tagged, round timer, ...) */
 };
 

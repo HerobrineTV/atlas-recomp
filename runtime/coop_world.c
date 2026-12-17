@@ -4,8 +4,8 @@
  * entries, the flag at +465; the index is the same in every game). Twice a second each game looks for flags that came on
  * and tells the others (COOP_MSG_MOON, reliable); the others set the moon with GameDataFile::setGotShine(int), the game's
  * own path (counts, the kingdom's list). A moon actor of the stage that becomes got that way goes away (killed); one this
- * game's Mario is collecting is not touched. With "follow the host" off, a moon is taken over only within the kingdom
- * it was found in.
+ * game's Mario is collecting is not touched. Moons are taken over in every kingdom; every 5 s each game also sends all
+ * its moons (COOP_MSG_MOONS), so none is missed. Purple coins and broken objects: see below.
  *
  * Following the host. With "follow the host" on the host tells everyone its kingdom (world id) and stage every few
  * seconds and when it changes (COOP_MSG_WORLD). A client in another kingdom goes to the host's once the host is in that
@@ -28,9 +28,13 @@
 #pragma pack(push, 1)
 typedef struct { int32_t idx, world; } MoonMsg;
 typedef struct { int32_t world; char stage[64]; } WorldMsg;
+typedef struct { int32_t world, coin_world; char stage[64], id[128]; } CoinMsg;
+typedef struct { uint8_t bits[NMOON / 8]; } MoonsMsg;
+typedef struct { char stage[64], id[128]; } BreakMsg;
 #pragma pack(pop)
+int coop_save_synced(void);                 /* coop_save.c: this game plays the session's save */
 
-static struct { uint64_t world_id, got_shine_actor, set_got, change_ctor, change; } F;
+static struct { uint64_t world_id, got_shine_actor, set_got, change_ctor, change, coin_find, save_frame, pid_create, pid_string, is_alive; } F;
 static CRITICAL_SECTION g_lock;
 static volatile LONG g_ready;
 
@@ -71,8 +75,134 @@ static int change_stage(Ctx *c, uint64_t holder, const char *stage) {
 }
 static int debug(void) { static int d = -1; if (d < 0) d = getenv("SMO_WORLD_DEBUG") && getenv("SMO_WORLD_DEBUG")[0] == '1'; return d; }
 
+/* ---- purple coins (CoinCollect). GameDataFile::addCoinCollect(const al::PlacementId *) looks the coin up with
+ * tryFindCoinCollectInfo(stage name, the placement id as a string), sets the entry's got flag (+316), counts it for the
+ * kingdom (int array at +2560, index max(the int at +2544, 0)) and asks for a save (GameDataHolder at +2128,
+ * setRequireSaveFrame). The getting game reads the key while that runs and tells the others; they do the same three steps
+ * with the key, and a coin of their stage with that id goes away. */
+#define MAX_COINS 128
+static uint64_t g_coin[MAX_COINS]; static char g_coin_id[MAX_COINS][128]; static int g_ncoin;   /* the stage's coins */
+static int g_in_add; static uint64_t g_add_entry; static int g_add_was; static char g_add_stage[64], g_add_id[128];
+static CoinMsg g_cin[64]; static int g_ncin;                 /* network thread -> game thread */
+static CoinMsg g_cpend[256]; static int g_ncpend;            /* for a stage this game is not in yet (its coin actor goes there) */
+#define BUFSTRING_VT_SLOT 0x7101e4f340ULL                   /* sead::BufferedSafeString's vtable (+16), as coop_player.c */
+static void pid_text(Ctx *c, uint64_t pid, char *out, size_t cap) {
+    out[0] = 0;
+    if (!pid || !F.pid_string) return;
+    struct { uint64_t vt; char *top; int32_t size; } buf = { *(uint64_t *)(uintptr_t)BUFSTRING_VT_SLOT + 16, out, (int32_t)cap };
+    gcall(c, F.pid_string, pid, (uint64_t)(uintptr_t)&buf, 0, 0);
+    out[cap - 1] = 0;
+}
+static void coin_init_hook(Ctx *c, void (*original)(Ctx *c)) {      /* CoinCollect::init(const ActorInitInfo &) */
+    uint64_t self = c->x[0], info = c->x[1];
+    original(c);
+    if (g_ncoin >= MAX_COINS || !F.pid_create) return;
+    uint64_t pid = gcall(c, F.pid_create, info, 0, 0, 0);
+    pid_text(c, pid, g_coin_id[g_ncoin], sizeof g_coin_id[0]);
+    if (g_coin_id[g_ncoin][0]) g_coin[g_ncoin++] = self;
+}
+static void coin_find_hook(Ctx *c, void (*original)(Ctx *c)) {      /* GameDataFile::tryFindCoinCollectInfo(stage, id) const */
+    const char *stage = (const char *)(uintptr_t)c->x[1], *id = (const char *)(uintptr_t)c->x[2];
+    original(c);
+    if (g_in_add && !g_add_entry && c->x[0] && stage && id) {
+        g_add_entry = c->x[0]; g_add_was = *(uint8_t *)(uintptr_t)(c->x[0] + 316);
+        snprintf(g_add_stage, sizeof g_add_stage, "%s", stage); snprintf(g_add_id, sizeof g_add_id, "%s", id);
+    }
+}
+static void coin_add_hook(Ctx *c, void (*original)(Ctx *c)) {       /* GameDataFile::addCoinCollect(const al::PlacementId *) */
+    uint64_t file = c->x[0];
+    g_in_add = 1; g_add_entry = 0;
+    original(c);
+    g_in_add = 0;
+    if (!coop_active() || !g_add_entry || g_add_was || !*(uint8_t *)(uintptr_t)(g_add_entry + 316)) return;
+    CoinMsg m; memset(&m, 0, sizeof m);
+    m.coin_world = *(int32_t *)(uintptr_t)(file + 2544);
+    uint64_t holder = coop_save_holder();
+    m.world = holder ? world_of(c, holder) : -1;
+    snprintf(m.stage, sizeof m.stage, "%s", g_add_stage); snprintf(m.id, sizeof m.id, "%s", g_add_id);
+    coop_send(0, COOP_MSG_COIN, &m, sizeof m, 1);
+    if (debug()) printf("coop: purple coin %s / %s got here, told the others\n", m.stage, m.id);
+}
+static int coin_apply(Ctx *c, uint64_t file, const CoinMsg *m, const char *my_stage) {   /* 1: done (or nothing to do) */
+    uint64_t e = gcall(c, F.coin_find, file, (uint64_t)(uintptr_t)m->stage, (uint64_t)(uintptr_t)m->id, 0);
+    if (e && !*(uint8_t *)(uintptr_t)(e + 316)) {
+        *(uint8_t *)(uintptr_t)(e + 316) = 1;
+        uint64_t counts = *(uint64_t *)(uintptr_t)(file + 2560);
+        int w = m->coin_world > 0 ? m->coin_world : 0;
+        if (counts) (*(int32_t *)(uintptr_t)(counts + (uint64_t)w * 4))++;
+        uint64_t h = *(uint64_t *)(uintptr_t)(file + 2128);
+        if (h && F.save_frame) gcall(c, F.save_frame, h, 0, 0, 0);
+        printf("coop: purple coin %s / %s got by another player\n", m->stage, m->id);
+    }
+    if (strcmp(m->stage, my_stage)) return 0;                     /* its coin actor is in another stage: when this game goes there */
+    for (int s = 0; s < g_ncoin; s++) {
+        if (strcmp(g_coin_id[s], m->id) || !g_coin[s]) continue;
+        uint64_t vt = *(uint64_t *)(uintptr_t)g_coin[s];
+        if (vt) gcall(c, *(uint64_t *)(uintptr_t)(vt + 40), g_coin[s], 0, 0, 0);   /* LiveActor::kill */
+        g_coin[s] = 0;
+    }
+    return 1;
+}
+static void apply_coins(Ctx *c, uint64_t file, int my_world, int follow, const char *my_stage) {
+    CoinMsg in[64]; int n;
+    EnterCriticalSection(&g_lock); n = g_ncin; memcpy(in, g_cin, sizeof(CoinMsg) * (size_t)n); g_ncin = 0; LeaveCriticalSection(&g_lock);
+    for (int k = 0; k < n; k++) {
+        (void)follow; (void)my_world;
+        if (!coin_apply(c, file, &in[k], my_stage) && g_ncpend < 256) g_cpend[g_ncpend++] = in[k];
+    }
+    for (int k = 0; k < g_ncpend; k++)                             /* the stage of a coin got elsewhere, now entered */
+        if (!strcmp(g_cpend[k].stage, my_stage) && g_ncoin) { coin_apply(c, file, &g_cpend[k], my_stage); g_cpend[k--] = g_cpend[--g_ncpend]; }
+}
+
+/* ---- objects that break (bricks, rocks and walls of the map, crystals, cacti ...). Each is listed when made, with its
+ * placement id (the same in every game). A listed one that dies in this game (broken here) is told to the others
+ * (COOP_MSG_BREAK); there the one with that id in the same stage goes away (killed: its pieces and what it held, coins,
+ * stay with the one who broke it). Not kept in the save: like in a game alone they are back when the stage is made again. */
+#define MAX_BREAK 768
+static uint64_t g_brk[MAX_BREAK]; static char g_brk_id[MAX_BREAK][64]; static uint8_t g_brk_alive[MAX_BREAK]; static int g_nbrk;
+static BreakMsg g_bin[64]; static int g_nbin;              /* network thread -> game thread */
+static void break_init_hook(Ctx *c, void (*original)(Ctx *c)) {     /* <a breakable>::init(const ActorInitInfo &) */
+    uint64_t self = c->x[0], info = c->x[1];
+    original(c);
+    if (g_nbrk >= MAX_BREAK || !F.pid_create) return;
+    for (int i = 0; i < g_nbrk; i++) if (g_brk[i] == self) return;   /* a class's init calls its base's */
+    uint64_t pid = gcall(c, F.pid_create, info, 0, 0, 0);
+    char id[128]; pid_text(c, pid, id, sizeof id);
+    if (!id[0] || strlen(id) >= sizeof g_brk_id[0]) return;
+    snprintf(g_brk_id[g_nbrk], sizeof g_brk_id[0], "%s", id);
+    g_brk_alive[g_nbrk] = 2;                                    /* not looked at yet */
+    g_brk[g_nbrk++] = self;
+}
+static void breaks_tick(Ctx *c, const char *my_stage) {
+    BreakMsg in[64]; int n;
+    EnterCriticalSection(&g_lock); n = g_nbin; memcpy(in, g_bin, sizeof(BreakMsg) * (size_t)n); g_nbin = 0; LeaveCriticalSection(&g_lock);
+    for (int k = 0; k < n; k++) {
+        if (strcmp(in[k].stage, my_stage)) continue;
+        for (int i = 0; i < g_nbrk; i++) {
+            if (!g_brk[i] || strcmp(g_brk_id[i], in[k].id)) continue;
+            if (gcall(c, F.is_alive, g_brk[i], 0, 0, 0) & 1) {
+                uint64_t vt = *(uint64_t *)(uintptr_t)g_brk[i];
+                if (vt) gcall(c, *(uint64_t *)(uintptr_t)(vt + 40), g_brk[i], 0, 0, 0);   /* LiveActor::kill */
+                if (debug()) printf("coop: %s broken by another player\n", in[k].id);
+            }
+            g_brk_alive[i] = 0;                                 /* gone: not told back */
+        }
+    }
+    for (int i = 0; i < g_nbrk; i++) {
+        if (!g_brk[i]) continue;
+        uint8_t a = (uint8_t)(gcall(c, F.is_alive, g_brk[i], 0, 0, 0) & 1);
+        if (g_brk_alive[i] == 1 && !a && my_stage[0]) {
+            BreakMsg m; memset(&m, 0, sizeof m);
+            snprintf(m.stage, sizeof m.stage, "%s", my_stage); snprintf(m.id, sizeof m.id, "%s", g_brk_id[i]);
+            coop_send(0, COOP_MSG_BREAK, &m, sizeof m, 1);
+            if (debug()) printf("coop: %s broken here, told the others\n", m.id);
+        }
+        g_brk_alive[i] = a;
+    }
+}
+
 /* StageScene::init (coop_enemy.c's hook): a new stage, its moon actors come with it */
-void coop_world_scene_begin(void) { g_nshine = 0; }
+void coop_world_scene_begin(void) { g_nshine = 0; g_ncoin = 0; g_nbrk = 0; }
 static void shine_init_hook(Ctx *c, void (*original)(Ctx *c)) {   /* Shine::init(const ActorInitInfo&) */
     uint64_t self = c->x[0];
     original(c);
@@ -85,7 +215,7 @@ static void apply_moons(Ctx *c, uint64_t holder, uint64_t file, int my_world, in
     for (int k = 0; k < n; k++) {
         int i = in[k].idx;
         if (i < 0 || i >= NMOON || got(file, i)) { if (i >= 0 && i < NMOON) g_have[i] = 1; continue; }
-        if (!follow && in[k].world != my_world) continue;
+        (void)follow; (void)my_world;                                /* every moon, whatever kingdom it is in */
         uint8_t before[MAX_SHINES];
         for (int s = 0; s < g_nshine; s++) before[s] = F.got_shine_actor ? (uint8_t)(gcall(c, F.got_shine_actor, g_shine[s], 0, 0, 0) & 1) : 1;
         gcall(c, F.set_got, file, (uint64_t)(uint32_t)i, 0, 0);
@@ -151,8 +281,21 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
         for (int i = 0; i < NMOON; i++) g_have[i] = (uint8_t)got(file, i);
         g_have_file = file;
     }
+    if (F.is_alive) breaks_tick(c, my_stage ? my_stage : "");      /* objects: live, whatever save is played */
+    if (!coop_save_synced()) {                                     /* a client still on its own save: nothing taken or told */
+        EnterCriticalSection(&g_lock); g_nin = 0; g_ncin = 0; LeaveCriticalSection(&g_lock);
+        for (int i = 0; i < NMOON; i++) g_have[i] = (uint8_t)got(file, i);
+        if (follow) follow_host(c, holder, my_world, my_stage ? my_stage : "");
+        return;
+    }
     apply_moons(c, holder, file, my_world, follow);
+    if (F.coin_find) apply_coins(c, file, my_world, follow, my_stage ? my_stage : "");
     if (g_frame % 30 == 0) send_moons(file, my_world);
+    if (g_frame % 300 == 7) {                                      /* all moons every 5 s: one lost or got while loading comes too */
+        MoonsMsg m; memset(&m, 0, sizeof m);
+        for (int i = 0; i < NMOON; i++) if (got(file, i)) m.bits[i >> 3] |= (uint8_t)(1 << (i & 7));
+        coop_send(0, COOP_MSG_MOONS, &m, sizeof m, 1);
+    }
     if (follow) follow_host(c, holder, my_world, my_stage ? my_stage : "");
     {   static int moon_at = -1, moon_idx, moon_done, frames2;  /* SMO_WORLD_MOON_AT=<stage frame>:<index>: this game gets that moon */
         if (moon_at < 0) { const char *e = getenv("SMO_WORLD_MOON_AT"); moon_at = 0; if (e && strchr(e, ':')) { moon_at = atoi(e); moon_idx = atoi(strchr(e, ':') + 1); } }
@@ -183,6 +326,20 @@ void coop_world_message(uint64_t from, int type, const uint8_t *data, uint32_t s
         EnterCriticalSection(&g_lock);
         if (g_nin < 256) memcpy(&g_in[g_nin++], data, sizeof(MoonMsg));
         LeaveCriticalSection(&g_lock);
+    } else if (type == COOP_MSG_COIN && size >= sizeof(CoinMsg)) {
+        EnterCriticalSection(&g_lock);
+        if (g_ncin < 64) { memcpy(&g_cin[g_ncin], data, sizeof(CoinMsg)); g_cin[g_ncin].stage[63] = 0; g_cin[g_ncin].id[127] = 0; g_ncin++; }
+        LeaveCriticalSection(&g_lock);
+    } else if (type == COOP_MSG_MOONS && size >= sizeof(MoonsMsg)) {
+        const MoonsMsg *m = (const MoonsMsg *)data;
+        EnterCriticalSection(&g_lock);
+        for (int i = 0; i < NMOON && g_nin < 256; i++)
+            if ((m->bits[i >> 3] >> (i & 7)) & 1 && !g_have[i]) { g_in[g_nin].idx = i; g_in[g_nin].world = -1; g_nin++; }
+        LeaveCriticalSection(&g_lock);
+    } else if (type == COOP_MSG_BREAK && size >= sizeof(BreakMsg)) {
+        EnterCriticalSection(&g_lock);
+        if (g_nbin < 64) { memcpy(&g_bin[g_nbin], data, sizeof(BreakMsg)); g_bin[g_nbin].stage[63] = 0; g_bin[g_nbin].id[127] = 0; g_nbin++; }
+        LeaveCriticalSection(&g_lock);
     } else if (type == COOP_MSG_WORLD && size >= sizeof(WorldMsg)) {
         EnterCriticalSection(&g_lock);
         memcpy(&g_host_world, data, sizeof(WorldMsg)); g_host_world.stage[63] = 0; g_host_world_fresh = 1;
@@ -199,5 +356,31 @@ void coop_world_install(void) {
     F.change = modapi_symbol("_ZN16GameDataFunction18tryChangeNextStageE20GameDataHolderWriterPK15ChangeStageInfo");
     coop_set_handler(COOP_MSG_WORLD_FIRST, coop_world_message);
     modapi_hook_name("_ZN5Shine4initERKN2al13ActorInitInfoE", shine_init_hook);
+    F.coin_find = modapi_symbol("_ZNK12GameDataFile22tryFindCoinCollectInfoEPKcS1_");
+    F.save_frame = modapi_symbol("_ZN14GameDataHolder19setRequireSaveFrameEv");
+    F.pid_create = modapi_symbol("_ZN2al17createPlacementIdERKNS_13ActorInitInfoE");
+    F.pid_string = modapi_symbol("_ZNK2al11PlacementId10makeStringEPN4sead22BufferedSafeStringBaseIcEE");
+    if (F.coin_find && F.pid_create && F.pid_string
+        && !modapi_hook_name("_ZNK12GameDataFile22tryFindCoinCollectInfoEPKcS1_", coin_find_hook)
+        && !modapi_hook_name("_ZN12GameDataFile14addCoinCollectEPKN2al11PlacementIdE", coin_add_hook))
+        modapi_hook_name("_ZN11CoinCollect4initERKN2al13ActorInitInfoE", coin_init_hook);
+    else { F.coin_find = 0; printf("coop: purple coins are not shared in this game version (a game function was not found)\n"); }
+    F.is_alive = modapi_symbol("_ZN2al7isAliveEPKNS_9LiveActorE");
+    if (F.is_alive && F.pid_create && F.pid_string) {
+        static const char *const k_breakable[] = {            /* what breaks and stays broken until the stage is made again */
+            "_ZN13BreakMapParts4initERKN2al13ActorInitInfoE",
+            "_ZN10BlockBrick4initERKN2al13ActorInitInfoE",
+            "_ZN12BlockBrick2D4initERKN2al13ActorInitInfoE",
+            "_ZN15BlockBrickBig2D4initERKN2al13ActorInitInfoE",
+            "_ZN16CrystalBreakable4initERKN2al13ActorInitInfoE",
+            "_ZN6Cactus4initERKN2al13ActorInitInfoE",
+            "_ZN10CactusMini4initERKN2al13ActorInitInfoE",
+        };
+        int hooked = 0;
+        for (size_t i = 0; i < sizeof k_breakable / sizeof k_breakable[0]; i++)
+            if (modapi_symbol(k_breakable[i]) && !modapi_hook_name(k_breakable[i], break_init_hook)) hooked++;
+        if (!hooked) F.is_alive = 0;
+        printf("coop: broken objects are shared (%d kinds)\n", hooked);
+    } else F.is_alive = 0;
     g_ready = 1;
 }

@@ -315,8 +315,19 @@ static int activate(const Row *r) {                       /* 1 = close the menu 
 }
 
 /* ---------------------------------------------------------------- the menu */
-void online_menu_request(void) { InterlockedExchange(&g_request, 1); }
-int online_menu_wanted(void) { return g_request != 0; }
+/* In a stage, the own save (or the host's, while hosting) is saved first and the menu opens once it is on disk (or
+ * after 5 s): what one does there next (join someone, host) starts from the game as it is now. */
+int coop_save_request(void); int coop_save_fresh(void);    /* coop_save.c */
+void online_menu_request(void) {
+    if (g_request) return;
+    printf("online menu: asked for\n");
+    if (coop_save_request()) { InterlockedExchange(&g_request, 2); dbg_toast("ONLINE", "Saving ...", "The online menu opens once your game is saved"); }
+    else InterlockedExchange(&g_request, 1);
+}
+int online_menu_wanted(void) {
+    if (g_request == 2 && coop_save_fresh()) InterlockedExchange(&g_request, 1);
+    return g_request == 1;
+}
 
 static void signature(char *out, size_t cap) {
     size_t k = (size_t)snprintf(out, cap, "%d %d %d|", O.page, O.sel, O.top);
@@ -388,7 +399,7 @@ void online_menu_run(void *pj) {
         }
         if (shot_dir && tick == 400) { build(); keep_visible(); draw(); shot(shot_dir, "session"); break; }
         job.op = UI_MENU_SHOW; job.rgba = A.frame.px; job.w = A.frame.w; job.h = A.frame.h; job.changed = changed;
-        if (!nvn_menu_job(&job)) { printf("online menu: the picture could not be shown; closed\n"); break; }
+        if (!nvn_menu_job(&job)) { printf("online menu: the picture could not be shown (%p %dx%d, present %p); closed\n", (void *)job.rgba, job.w, job.h, job.present); break; }
         display_menu_wait();
     }
     job.op = UI_MENU_END;
@@ -401,7 +412,9 @@ void online_menu_run(void *pj) {
 /* nvn_gl.c queue_present, every frame on the game's main thread: the hint on the title screen, X there opens the menu,
  * the session's news as pop-ups */
 static volatile LONG g_title;
-int online_title_shown(void) { return g_title == 1; }   /* nnhid.c: X there opens the menu */
+static volatile ULONGLONG g_pause_at;                       /* the pause menu of a stage waited for a choice then */
+static int paused(void) { return g_title != 1 && GetTickCount64() - g_pause_at < 300; }   /* the title menu is a pause menu too */
+int online_title_shown(void) { return g_title == 1 || paused(); }   /* nnhid.c: X there (and in the pause menu) opens the menu */
 void online_frame(void) {
     static int title_was = -1;
     static uint32_t note_seen;
@@ -412,7 +425,9 @@ void online_frame(void) {
         int title = nerve_watch2_set("TitleMenuSceneNrvMenu") >= nvn_front_frame_next() - 20;   /* presents outnumber logic steps */
         static int test_opened;
         if (title && !test_opened && getenv("SMO_ONLINE_SHOT_DIR")) { test_opened = 1; online_menu_request(); }   /* TEST AID */
-        if (title != title_was) { title_was = title; InterlockedExchange(&g_title, title); dbg_hint(title ? (coop_state() ? "ONLINE GAME OPEN   F4 / X: online menu" : "ONLINE GAMES   F4 / X") : NULL); }
+        int shown = title ? 1 : paused() ? 2 : 0;          /* the hint: on the title screen and in the pause menu */
+        InterlockedExchange(&g_title, title);
+        if (shown != title_was) { title_was = shown; dbg_hint(shown ? (coop_state() ? "ONLINE GAME OPEN   F4 / X: online menu" : "ONLINE GAMES   F4 / X") : NULL); }
     }
     uint32_t at = 0; const char *nt = coop_note(&at);
     if (at != note_seen) { note_seen = at; if (nt && nt[0]) dbg_toast("ONLINE", nt, ""); }
@@ -582,7 +597,13 @@ static void decide_save_hook(Ctx *c, void (*original)(Ctx *c)) {    /* MenuSelec
     online_menu_request();
 }
 
+static void pause_wait_hook(Ctx *c, void (*original)(Ctx *c)) {    /* StageSceneStatePauseMenu: waiting for a choice */
+    original(c);
+    if (GetTickCount64() - g_pause_at > 2000) printf("online: the pause menu is open (X / F4: online menu)\n");
+    g_pause_at = GetTickCount64();
+}
 void online_install(void) {
+    modapi_hook_name("_ZNK12_GLOBAL__N_131StageSceneStatePauseMenuNrvWait7executeEPN2al11NerveKeeperE", pause_wait_hook);
     const char *on = getenv("SMO_TITLE_ROW");
     if (on && on[0] == '0') return;
     if (!find_tables()) { printf("online: the title menu's rows are not as expected: no Online row (F4 opens the online menu)\n"); return; }

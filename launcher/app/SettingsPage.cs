@@ -87,6 +87,20 @@ public partial class MainWindow
         _ => v.ToString("0.##", CultureInfo.InvariantCulture),
     };
 
+    /// <summary>Which controller is player 1: the ones the game has seen (config\pads.txt, written by the game).</summary>
+    Control PadChoice()
+    {
+        var opts = new List<(string, string)> { ("auto", T("Automatic")) };
+        if (S?["pads"] is JsonArray pads)
+            foreach (var p in pads)
+                if (p?["guid"]?.GetValue<string>() is string g && g.Length > 0)
+                    opts.Add((g, p?["name"]?.GetValue<string>() ?? g));
+        var cur = G("players", "player1");
+        if (cur.Length == 0) cur = "auto";
+        if (!opts.Any(o => string.Equals(o.Item1, cur, StringComparison.OrdinalIgnoreCase))) opts.Add((cur, T("Not seen yet") + " (" + cur[..Math.Min(8, cur.Length)] + "…)"));
+        return Combo(opts, cur, v => _ = Set("players", "player1", v), false);
+    }
+
     Control RangeSet(string g, string k, double min, double max, double step)
     {
         double.TryParse(G(g, k), NumberStyles.Float, CultureInfo.InvariantCulture, out var v);
@@ -267,10 +281,11 @@ public partial class MainWindow
         {
             Group("Mouse",
                 Row("Mouse moves the camera", "The pointer is hidden in the game; hold Alt to get it back", SwSet("mouse", "camera")),
-                Row("Sensitivity", "", RangeSet("mouse", "sensitivity", 0.2, 4, 0.1)),
+                Row("Sensitivity", "", RangeSet("mouse", "sensitivity", 0.2, 10, 0.1)),
                 Row("Invert Y axis", "", SwSet("mouse", "invert_y"))),
             V(0, Text(T("click a field, then press a key or mouse button (Del = none)"), "muted", "small"), Group("Keyboard", keys)),
             Group("Controller",
+                Row("Controller for player 1", "Automatic: the first controller that is connected, also while playing. F1 in the game changes it live.", PadChoice()),
                 Row("Keyboard is player", "With a controller: both control player 1", SelSet("keyboard", "player", ("1", "Player 1"), ("2", "Player 2"), ("auto", "Automatic"), ("none", "Off"))),
                 Row("Button prompts in the game", "Auto: your keys when you play with the keyboard, the controller's buttons when a controller is connected", SegSet("launcher", "button_prompts", ("auto", "Auto"), ("keyboard", "Keyboard"), ("controller", "Controller"))),
                 Row("Button layout", "Positions: the right button is A, as on Nintendo pads", SegSet("pad", "layout", ("auto", "Auto"), ("positional", "Positions"), ("labels", "Labels"))),

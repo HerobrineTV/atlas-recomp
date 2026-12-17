@@ -9,9 +9,9 @@ Co-op over Steam: invite friends, everyone controls their own character in the s
    comes back (below). `runtime/coop_save.c`.
 3. **The other players in the level (done):** Mario, cap, animation, costume and captures of every player, the
    enemies shared by all, each player's name above them (below). `runtime/coop_player.c`, `runtime/coop_enemy.c`.
-4. **World sync (first part):** moons, and everyone following the host to another kingdom (below).
-   `runtime/coop_world.c`. The host chooses whether everyone follows; if not, moons are shared only between players in
-   the same kingdom. Still to come: other world state (checkpoints, coins, the Odyssey's state).
+4. **World sync (first part):** moons (multi moons too), purple coins, broken objects and everyone following the host
+   to another kingdom (below). `runtime/coop_world.c`. Moons and purple coins are shared in every kingdom. Still to
+   come: other world state (checkpoints, the Odyssey's state).
 5. **Mods and versions (to do):**
    - *Missing mod notice:* when a joining player lacks a mod the host uses (or has one the host doesn't), both sides
      get a message that names the mod, instead of the game going out of sync.
@@ -129,10 +129,15 @@ Console commands that change the game for everyone (F9 console, `/` commands) ar
 
 ## Saves
 
-- **The host's save is the session's save.** On joining, the host sends their save folder (as last written to disk) to
-  the client. On the title screen the client's game puts it in place and reads it again; a pop-up says which file the
-  host plays (and again whenever the host loads another one). Everyone has the same progress: moons, kingdoms, coins
-  and outfits.
+- **The host's save is the session's save.** When someone joins, the host's game saves first (the game's own save,
+  so the client gets the game as it is now) and then sends the save folder to the client, paced so that Steam drops
+  nothing; a client that gets it incomplete asks again (up to three times). A joining screen shows the progress.
+  On the title screen the client's game puts it in place and reads it again and says which file to choose. A client
+  in a stage switches by itself after a three-second countdown: the save is put in place and the game loads the host's
+  file directly (the game's own reload, `HakoniwaSequence` DestroyToReboot with the file to play). Everyone has the
+  same progress: moons, kingdoms, coins and outfits.
+- **The online menu in a stage:** X (keyboard C) or F4 in the pause menu opens it. In your own game or as host the game
+  saves first and the menu opens once the save is on disk.
 - **The client's own save is never at risk.** Before the host's save is loaded, the client's save folder is copied
   into a backup folder (`userdata/coop_backup/<time>/save`; `userdata/coop_backup/ACTIVE` names it). When the session
   ends, the copy comes back: at once on the title screen, otherwise on the next return to it, and until then nothing
@@ -211,8 +216,19 @@ there.
 `runtime/coop_world.c`. The save has a got flag for each of the game's 1024 moons, the same index in every game. Twice a
 second each game looks for flags that came on and tells the others (`COOP_MSG_MOON`, reliable); they set the moon with
 the game's own `GameDataFile::setGotShine(int)` (counts and the kingdom's list as when collected). A moon of the stage
-that becomes got that way goes away; one this game's Mario is collecting stays his. With "follow the host" off a moon is
-taken over only in the kingdom it was found in.
+that becomes got that way goes away; one this game's Mario is collecting stays his. Moons are taken over in every
+kingdom, and every 5 s each game sends all its moons as bits (`COOP_MSG_MOONS`), so none is missed. A multi moon is one
+moon there and counts 3 through the game's own path. A client still on its own save neither sends nor takes moons and
+coins; that starts once it plays the host's file.
+
+**Purple coins:** `GameDataFile::addCoinCollect` is watched for the coin's stage and placement id; the others mark the
+same coin in their save (count and save request as the game does) and a coin with that id in their stage goes away
+(`COOP_MSG_COIN`).
+
+**Broken objects:** rocks, walls and crates of the map (`BreakMapParts`), brick blocks (3D and 2D), crystals and cacti
+are listed with their placement id when made. One that dies in a game is told to the others (`COOP_MSG_BREAK`), where
+the one with that id in the same stage goes away; what it held stays with the player who broke it. As in a game alone
+they are back when the stage is made again.
 
 **Follow the host** (on by default): the host tells everyone its kingdom and stage (`COOP_MSG_WORLD`, every 3 s and
 when it changes). A client in another kingdom goes there as soon as the host is in that kingdom's home stage (where the

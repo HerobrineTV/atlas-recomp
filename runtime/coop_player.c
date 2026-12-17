@@ -53,7 +53,7 @@ static struct {                                             /* the game's functi
     uint64_t new_, actor_ctor, init_model, alive, get_trans, get_quat, set_trans, set_quat, start_action, exist_action,
              set_frame, show, hide, no_clip, hide_hair, stage_name, hack_name, body_name, cap_name, view, proj,
              holder_ctor, reg_model, format, change_model, dither, anim_ctor, a_start, a_sub, a_end_sub, a_upper,
-             a_clear_upper, a_blend, a_rate, a_frame, a_model, a_get_frame, a_set_frame, cap_model, actor_movement, actor_calc_anim, cap_name_fn, a_get_rate, a_get_weight, get_sub, a_cap_on, a_cap_off, model_name, init_archive, no_sensors, del_effects, effect_keeper, is_alive, is_hidden, action_name;
+             a_clear_upper, a_blend, a_rate, a_frame, a_model, a_get_frame, a_set_frame, cap_model, actor_movement, actor_calc_anim, cap_name_fn, a_get_rate, a_get_weight, get_sub, a_cap_on, a_cap_off, model_name, init_archive, no_sensors, del_effects, effect_keeper, is_alive, is_hidden, action_name, bbox;
 } G;
 /* the game's data used the way PlayerActorHakoniwa::initPlayer uses it (1.0.0) */
 #define SAFESTRING_VT_SLOT 0x7101e4ebb8ULL                  /* holds sead::SafeString's vtable (+16) */
@@ -87,12 +87,15 @@ typedef struct {
     uint8_t anim_count, cap_force;
     float pos[3], quat[4];
     int shown, placed;
+    float tag_pos[3];                                       /* where the name tag sits: above Mario, or above the capture */
+    float tag_lift;
 } Puppet;
 static Puppet g_pup[MAX_PUPPETS];
 /* the models of the enemies that can be captured in the stage being made (PlayerHackStartShaderCtrl, made by each) */
 #define MAX_KINDS 16
 static char g_kinds[MAX_KINDS][32];
 static int g_nkinds, g_kinds_used;
+static float g_kind_top[MAX_KINDS];                         /* the top of each capture model above its origin (0 = not measured yet) */
 static int g_npup;
 static void place_tags(Ctx *c);
 static int g_no_tags;                                       /* SMO_NAME_TAGS=0: none */
@@ -262,6 +265,7 @@ static void hack_shader_hook(Ctx *c, void (*original)(Ctx *c)) {   /* PlayerHack
 static void end_init_hook(Ctx *c, void (*original)(Ctx *c)) {      /* al::Scene::endInit(const ActorInitInfo&) */
     uint64_t info = c->x[1];
     g_kinds_used = 0;
+    memset(g_kind_top, 0, sizeof g_kind_top);
     coop_enemy_stage_made(c);                               /* before the puppets' capture models below */
     g_making = 1;
     if (g_npup && g_nkinds && G.init_archive) {             /* each puppet gets a model of each enemy it may come as */
@@ -484,12 +488,33 @@ static void set_anim(Ctx *c, Puppet *p, const PlayerState *st) {
     gcall(c, G.a_frame, an, 0, 0, 0);
     g_replay = 0;
 }
+/* how high a capture model reaches above its origin (its bounding box; measured once per stage and kind) */
+static float kind_top(Ctx *c, int k, uint64_t model) {
+    if (k < 0 || k >= MAX_KINDS) return 120.0f;
+    if (g_kind_top[k] > 0) return g_kind_top[k];
+    float top = 120.0f;
+    if (G.bbox && model) {
+        float box[6] = {0};                                 /* sead::BoundBox3f: min, max */
+        gcall(c, G.bbox, (uint64_t)(uintptr_t)box, model, 0, 0);
+        const float *mp = (const float *)(uintptr_t)gcall(c, G.get_trans, model, 0, 0, 0);
+        float rel = box[4] - (mp ? mp[1] : 0);
+        if (rel > 20 && rel < 1500) top = rel; else if (box[4] > 20 && box[4] < 1500) top = box[4];
+    }
+    g_kind_top[k] = top;
+    return top;
+}
+static void quat_rot(const float *q, const float *v, float *o) {   /* o = q v q^-1 (sead::Quatf: x y z w) */
+    float tx = 2 * (q[1] * v[2] - q[2] * v[1]), ty = 2 * (q[2] * v[0] - q[0] * v[2]), tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+    o[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
+    o[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
+    o[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
+}
 static void drive(Ctx *c, Puppet *p, const PlayerState *st, int visible) {
     if (!visible) {
         if (p->shown) { gcall(c, G.hide, p->actor, 0, 0, 0); p->shown = 0; }
         if (p->cap_shown) { hide_all(c, p->cap); p->cap_shown = 0; }
         if (p->capture_shown) { hide_all(c, p->capture[p->capture_shown - 1]); p->capture_shown = 0; }
-        p->placed = 0; return;
+        p->placed = 0; p->tag_lift = 0; return;
     }
     if (!p->placed) { memcpy(p->pos, st->pos, 12); memcpy(p->quat, st->quat, 16); p->placed = 1; }
     for (int i = 0; i < 3; i++) p->pos[i] += (st->pos[i] - p->pos[i]) * 0.5f;          /* 30 states a second, 60 frames */
@@ -519,12 +544,31 @@ static void drive(Ctx *c, Puppet *p, const PlayerState *st, int visible) {
     }
     int inside = (st->flags & ST_HACK) != 0;               /* Mario is inside the captured enemy: only his cap is seen, on it */
     if (inside && p->shown) { gcall(c, G.hide, p->actor, 0, 0, 0); p->shown = 0; }
+    /* the capture's kind (also for a shared enemy, which shows itself), how tall it is: the cap sits on top of it and the
+     * name tag above that */
+    int hns = coop_settings()->mode == COOP_MODE_HIDE_AND_SEEK;   /* hiders may hide as enemies: no cap on them */
+    int kidx = -1;
+    if (inside) for (int k = 0; k < g_kinds_used; k++) if (p->capture[k] && !strcmp(g_kinds[k], st->hack)) kidx = k;
+    float top = inside ? kind_top(c, kidx, kidx >= 0 ? p->capture[kidx] : 0) : 0;
+    if (inside) { memcpy(p->tag_pos, st->hack_pos, 12); p->tag_lift = top + 70.0f; }
+    else { memcpy(p->tag_pos, p->pos, 12); p->tag_lift = 190.0f; }
     if (!inside && !p->costume_told && st->body[0] && (strcmp(st->body, p->body) || strcmp(st->cap, p->cap_type))) {
         p->costume_told = 1;                                /* actors are made with the stage: the new clothes come with the next one */
         printf("coop: a player now wears %s / %s: shown from the next stage on\n", st->body, st->cap);
     }
     if (p->cap) {
-        if (st->flags & ST_CAP) {
+        if (inside && !hns && !(st->flags & ST_CAP) && kidx >= 0) {
+            /* the other game shows its cap on the capture with a model of its own (HackCap is hidden meanwhile), so no cap
+             * comes with the state: this puppet's cap is put on top of the enemy, turned as it is */
+            float up[3] = {0, top - 8.0f, 0}, off[3], at[3];
+            quat_rot(st->hack_quat, up, off);
+            for (int i = 0; i < 3; i++) at[i] = st->hack_pos[i] + off[i];
+            gcall(c, G.set_trans, p->cap, (uint64_t)(uintptr_t)at, 0, 0);
+            gcall(c, G.set_quat, p->cap, (uint64_t)(uintptr_t)st->hack_quat, 0, 0);
+            p->cap_spin = 0;
+            if (p->cap_anim[0]) { p->cap_anim[0] = 0; if (gcall(c, G.exist_action, p->cap, (uint64_t)(uintptr_t)"Wait", 0, 0) & 1) gcall(c, G.start_action, p->cap, (uint64_t)(uintptr_t)"Wait", 0, 0); }
+            if (!p->cap_shown) { gcall(c, G.show, p->cap, 0, 0, 0); p->cap_shown = 1; }
+        } else if ((st->flags & ST_CAP) && !(inside && hns)) {
             gcall(c, G.set_trans, p->cap, (uint64_t)(uintptr_t)st->cap_pos, 0, 0);
             /* HackCap spins its model by itself (not by an animation): turned here about its up axis; worn by a capture
              * it does not spin */
@@ -572,6 +616,7 @@ static void movement_hook(Ctx *c, void (*original)(Ctx *c)) {      /* PlayerActo
         void discord_set_place(int world, const char *stage);
         discord_set_place(coop_world_current(c), g_stage);
     }
+    {   void coop_save_drive(Ctx *c); coop_save_drive(c); }   /* coop_save.c: a save asked for (online menu, a new player) */
     PlayerState st;
     int online = coop_active();
     if (!online && !g_test) return;
@@ -622,8 +667,8 @@ static void place_tags(Ctx *c) {
         CoopPlayer pl[COOP_MAX_PLAYERS]; int np = coop_players(pl, COOP_MAX_PLAYERS);
         for (int i = 0; i < g_npup && n < MAX_PUPPETS; i++) {
             const Puppet *p = &g_pup[i];
-            if (!p->who || !p->placed || !(p->shown || p->capture_shown)) continue;
-            float w[4] = {p->pos[0], p->pos[1] + (p->capture_shown ? 220.0f : 190.0f), p->pos[2], 1}, e[4], cl[4];
+            if (!p->who || !p->placed || p->tag_lift <= 0) continue;   /* tag_lift: set while the puppet (or its capture) is shown */
+            float w[4] = {p->tag_pos[0], p->tag_pos[1] + p->tag_lift, p->tag_pos[2], 1}, e[4], cl[4];
             for (int r = 0; r < 3; r++) e[r] = v[r * 4] * w[0] + v[r * 4 + 1] * w[1] + v[r * 4 + 2] * w[2] + v[r * 4 + 3];
             e[3] = 1;
             for (int r = 0; r < 4; r++) cl[r] = pr[r * 4] * e[0] + pr[r * 4 + 1] * e[1] + pr[r * 4 + 2] * e[2] + pr[r * 4 + 3] * e[3];
@@ -744,6 +789,7 @@ void coop_player_install(void) {                           /* boot.c, before mod
     G.get_sub = modapi_symbol("_ZN2al11getSubActorEPKNS_9LiveActorEPKc");
     G.actor_movement = modapi_symbol("_ZN2al9LiveActor8movementEv");
     G.actor_calc_anim = modapi_symbol("_ZN2al9LiveActor8calcAnimEv");
+    G.bbox = modapi_symbol("_ZN2al20calcModelBoundingBoxEPN4sead9BoundBox3IfEEPKNS_9LiveActorE");
     G.is_alive = modapi_symbol("_ZN2al7isAliveEPKNS_9LiveActorE");
     G.is_hidden = modapi_symbol("_ZN2al11isHideModelEPKNS_9LiveActorE");
     G.action_name = modapi_symbol("_ZN2al13getActionNameEPKNS_9LiveActorE");

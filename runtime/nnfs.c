@@ -451,6 +451,8 @@ static void fs_EnsureSaveData(Ctx *c) {                  /* (const Uid &): creat
 }
 static void fs_IsSaveDataExisting(Ctx *c) { RET(save_exists()); }
 static volatile LONG g_save_block;                       /* coop_save.c: commits of save data are dropped (fs_save_block) */
+static volatile LONG g_save_commits;                     /* coop_save.c: save data commits done (a fresh save is on disk) */
+int fs_save_commits(void) { return g_save_commits; }
 static void fs_Commit(Ctx *c) {                          /* (const char *mount name) */
     const char *name = STR(0);
     char journal[MAX_PATH], marker[MAX_PATH];
@@ -483,6 +485,7 @@ static void fs_Commit(Ctx *c) {                          /* (const char *mount n
     if (ok) ok = MoveFileExA(journal, marker, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);      /* the commit is decided here */
     if (ok) { changes = journal_apply(marker); ok = changes >= 0; }
     if (ok) tomb_clear(m);
+    if (ok && m->kind == MK_SAVE) InterlockedIncrement(&g_save_commits);
     commit_done(mx);
     fs_unlock();
     trace_printf("     fs commit \"%s\": %s (%d changes)\n", name, ok ? "ok" : "FAILED", changes);

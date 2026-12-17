@@ -747,9 +747,6 @@ static void combo_check(uint32_t id, uint64_t pad) {
     static uint64_t was[8];
     uint64_t combo = (uint64_t)nnpad_hotkey_combo();
     if (id < 8 && combo && (pad & combo) == combo && (was[id] & combo) != combo) { printf("nn::hid: player %u pressed the amiibo menu's buttons\n", id + 1); amiibo_menu_request(); }
-    {   int online_title_shown(void); void online_menu_request(void);       /* smo_online.c: X on the title screen opens the online menu */
-        if (id < 8 && (pad & 4) && !(was[id] & 4) && online_title_shown()) online_menu_request();
-    }
     if (id < 8) was[id] = pad;
 }
 static void menu_after(uint32_t id, uint64_t *buttons, int *lx, int *ly) {
@@ -784,14 +781,31 @@ void *display_hwnd(void);                                     /* display.c */
 int nnpad_mouse_camera(void); float nnpad_mouse_sensitivity(void); int nnpad_mouse_invert(void);      /* nnpad_sdl.c */
 static volatile LONG g_mouse_capt;
 int hid_mouse_captured(void) { return g_mouse_capt; }
+/* PC port: past the stick's end. The mouse is the right stick, and a stick pushed all the way turns the camera only as fast
+ * as the game lets a stick turn it: a fast hand (or a high sensitivity) hit that ceiling and felt slow. How far beyond the
+ * end the mouse went (1 = not beyond) multiplies what the game's cameras make of the stick
+ * (alCameraPoserFunction::calcCameraRotateStick / ...StickH / ...StickV, hooked below). */
+static volatile float g_mouse_gain_x = 1.0f, g_mouse_gain_y = 1.0f;
+static volatile ULONGLONG g_mouse_gain_at;
+static void mouse_clip(HWND hw, int on) {                    /* the pointer kept inside the window while it is the camera */
+    static int clipped;
+    if (on) {
+        RECT cr; POINT a = {0, 0}, b;
+        GetClientRect(hw, &cr); b.x = cr.right; b.y = cr.bottom;
+        ClientToScreen(hw, &a); ClientToScreen(hw, &b);
+        RECT r = {a.x, a.y, b.x, b.y}, cur;
+        if (!clipped || !GetClipCursor(&cur) || memcmp(&cur, &r, sizeof r)) { ClipCursor(&r); clipped = 1; }
+    } else if (clipped) { ClipCursor(NULL); clipped = 0; }
+}
 static void mouse_look(int *rx, int *ry) {
     static LONG64 last; static float sx, sy; static int was;
     HWND hw = (HWND)display_hwnd();
     int dbg_menu_open(void);
     int on = nnpad_mouse_camera() && hw && GetForegroundWindow() == hw && !IsIconic(hw) && !(GetAsyncKeyState(VK_MENU) & 0x8000) && !dbg_menu_open();
-    if (!on) { if (was) InterlockedExchange(&g_mouse_capt, 0); was = 0; sx = sy = 0; return; }
+    if (!on) { if (was) { InterlockedExchange(&g_mouse_capt, 0); mouse_clip(hw, 0); } was = 0; sx = sy = 0; g_mouse_gain_x = g_mouse_gain_y = 1.0f; return; }
     RECT cr; POINT c;
     GetClientRect(hw, &cr); c.x = cr.right / 2; c.y = cr.bottom / 2; ClientToScreen(hw, &c);
+    mouse_clip(hw, 1);                                       /* a fast flick between two samples cannot leave the window (or the screen) */
     LARGE_INTEGER now, fq; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&fq);
     if (!was) { SetCursorPos(c.x, c.y); was = 1; last = now.QuadPart; sx = sy = 0; InterlockedExchange(&g_mouse_capt, 1); return; }
     double dt = (double)(now.QuadPart - last) / (double)fq.QuadPart;
@@ -806,7 +820,33 @@ static void mouse_look(int *rx, int *ry) {
     float fx = sx > STICK_MAX ? STICK_MAX : sx < -STICK_MAX ? -STICK_MAX : sx, fy = sy > STICK_MAX ? STICK_MAX : sy < -STICK_MAX ? -STICK_MAX : sy;
     if (fx > -300 && fx < 300) fx = 0;
     if (fy > -300 && fy < 300) fy = 0;
+    {   float gx = fabsf(sx) / (float)STICK_MAX, gy = fabsf(sy) / (float)STICK_MAX;
+        g_mouse_gain_x = gx > 1.0f ? (gx < 6.0f ? gx : 6.0f) : 1.0f;
+        g_mouse_gain_y = gy > 1.0f ? (gy < 4.0f ? gy : 4.0f) : 1.0f;
+        g_mouse_gain_at = GetTickCount64(); }
     *rx = (int)fx; *ry = (int)fy;
+}
+static int mouse_gain_live(void) {                           /* only while the mouse is what turns the camera right now */
+    return g_mouse_capt && GetTickCount64() - g_mouse_gain_at < 60 && (g_mouse_gain_x > 1.0f || g_mouse_gain_y > 1.0f);
+}
+static void cam_stick_hook(Ctx *c, void (*original)(Ctx *c)) {      /* calcCameraRotateStick(sead::Vector2f *out, const al::CameraPoser *) */
+    uint64_t out = c->x[0];
+    original(c);
+    if (!out || !mouse_gain_live()) return;
+    float v[2]; memcpy(v, (void *)(uintptr_t)out, 8);
+    v[0] *= g_mouse_gain_x; v[1] *= g_mouse_gain_y;
+    memcpy((void *)(uintptr_t)out, v, 8);
+}
+static void cam_stick_h_hook(Ctx *c, void (*original)(Ctx *c)) { original(c); if (mouse_gain_live()) c->v[0].f[0] *= g_mouse_gain_x; }   /* float, s0 */
+static void cam_stick_v_hook(Ctx *c, void (*original)(Ctx *c)) { original(c); if (mouse_gain_live()) c->v[0].f[0] *= g_mouse_gain_y; }
+void hid_mouse_install(void) {                                     /* boot.c, while hooks go in */
+    int modapi_hook_name(const char *name, void (*fn)(Ctx *c, void (*original)(Ctx *c)));
+    void modapi_begin_install(void);
+    modapi_begin_install();                                         /* as coop_save_install: hooks may go in now */
+    int bad = modapi_hook_name("_ZN21alCameraPoserFunction21calcCameraRotateStickEPN4sead7Vector2IfEEPKN2al11CameraPoserE", cam_stick_hook)
+            | modapi_hook_name("_ZN21alCameraPoserFunction22calcCameraRotateStickHEPKN2al11CameraPoserE", cam_stick_h_hook)
+            | modapi_hook_name("_ZN21alCameraPoserFunction22calcCameraRotateStickVEPKN2al11CameraPoserE", cam_stick_v_hook);
+    if (bad) printf("nnhid: the mouse camera stays at the stick's speed (a camera function was not found)\n");
 }
 
 /* PC port: SHAKE and SPIN of the keyboard (controllers.ini). A shake is what the game reads from a Pro Controller's
@@ -884,6 +924,11 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
         wired = !g_x[slot].wireless;
     }
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
+    {   /* smo_online.c: X on the title screen or in the pause menu opens the online menu (a pad, the keyboard, a test) */
+        static uint64_t xwas[8];
+        int online_title_shown(void); void online_menu_request(void);
+        if (id < 8) { if ((buttons & 4) && !(xwas[id] & 4) && online_title_shown()) online_menu_request(); xwas[id] = buttons; }
+    }
     menu_after(id, &buttons, &lx, &ly);                       /* SMO port: after the amiibo menu (above) */
     {   /* PC port: code mods (modapi.c): once per frame on this thread, then what the game sees of this player */
         void modapi_frame_tick(void); int modapi_input(int player, uint64_t *buttons, int *lx, int *ly, int *rx, int *ry);

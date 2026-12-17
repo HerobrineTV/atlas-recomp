@@ -1024,20 +1024,28 @@ def vcvars():
 class BuildClock:
     """How far the build is and how long it still takes, from the step lines scripts/setup.py prints ("[lift] ...",
     "[compile] done (...)") and the compiler's "k/n done". Each step's time comes from the last build on this PC
-    (data/build_times.json); the first time a rough guess stands in, scaled by how fast the steps so far went."""
-    GUESS = {'extract': 20, 'romfs': 60, 'fonts': 1, 'functions': 40, 'names': 90, 'lift': 420,
-             'compile': 1500, 'tables': 30, 'sdk': 40, 'link': 60}
+    (data/build_times.json); the first time a guess stands in (measured on a 16-thread PC), scaled by how fast the
+    steps so far went. The compiler's time is spread over the jobs (scripts/setup.py: one per core but two), so its guess
+    is the compiler time divided by them. "extract" also brings the RomFS in: links on the same drive, else a copy of
+    about 5 GB (107 s from a hard disk)."""
+    GUESS = {'extract': 10, 'romfs': 1, 'fonts': 1, 'functions': 5, 'names': 60, 'lift': 15,
+             'compile': 0, 'tables': 10, 'sdk': 5, 'link': 45}
+    COMPILE_CPU = 2300                  # seconds of compiler time for all of main (clang 9 -O2: 2195 s measured)
+    COPY = 110                          # bringing the RomFS in from another drive
+    IO = ('extract', 'romfs', 'fonts')  # copying: says nothing about how fast this PC compiles
     FILE = os.path.join(DATA, 'build_times.json')
     STEP = re.compile(r'^\[(\w+)\]( done \()?')
     COUNT = re.compile(r'^(\d+)/(\d+) done')
 
-    def __init__(self, versions):
+    def __init__(self, versions, other_drive=False):
         try:
             learned = json.load(open(self.FILE, encoding='utf-8'))
         except (OSError, ValueError):
             learned = {}
         self.learned = learned if isinstance(learned, dict) else {}
         self.order = [n for n in self.GUESS]
+        self.jobs = max(1, (os.cpu_count() or 2) - 2)
+        self.other_drive = other_drive
         self.runs = len(versions) or 1
         self.run = -1
         self.step = None
@@ -1050,7 +1058,13 @@ class BuildClock:
 
     def expect(self, name):
         v = self.learned.get(name)
-        return float(v) if isinstance(v, (int, float)) and v > 0 else float(self.GUESS.get(name, 10))
+        if isinstance(v, (int, float)) and v > 0:
+            return float(v)
+        if name == 'compile':
+            return self.COMPILE_CPU / self.jobs
+        if name == 'extract' and self.other_drive:
+            return float(self.COPY)
+        return float(self.GUESS.get(name, 10))
 
     def _close_step(self):
         if self.step is None:
@@ -1058,8 +1072,9 @@ class BuildClock:
         secs = time.time() - self.step_t0
         if self.run == 0:
             self.took[self.step] = self.took.get(self.step, 0) + secs
-        self.done_expected += self.expect(self.step)
-        self.done_actual += secs
+        if self.step not in self.IO:
+            self.done_expected += self.expect(self.step)
+            self.done_actual += secs
         self.step = None
         self.sub = None
 
@@ -1157,7 +1172,8 @@ def setup_build(path, progress=lambda s, **more: None):
         p = subprocess.Popen(cmdline, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              encoding='utf-8', errors='replace', creationflags=NOWIN)
         last = ''
-        clock = BuildClock(found)
+        drive = lambda p: os.path.splitdrive(os.path.abspath(p))[0].lower()
+        clock = BuildClock(found, other_drive=drive(path) != drive(REPO))
         lock = threading.Lock()
         running = [True]
 

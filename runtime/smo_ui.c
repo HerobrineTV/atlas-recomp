@@ -628,6 +628,15 @@ float ui_text(UiImage *dst, UiXf xf, const UiFont *f, const UiFont *icons, const
         }
         if (ch == 0x0f) { i += 2; continue; }             /* end of a tag: group, type */
         if (ch == '\n' || ch == '\r') break;
+        if (ch >= 0xe000 && ch <= 0xf8ff && icons && glyph_of(f, ch) < 0) {   /* a button of the device font, as the tags above draw it */
+            int gi = glyph_of(icons, ch);
+            if (gi >= 0) {
+                float k = scale * (float)f->height / (float)icons->cell_h;
+                float base = y + 0.33f * ((float)f->ascent * scale - (float)icons->ascent * k);
+                pen += glyph(dst, xf, icons, gi, pen, base, k, rgba);
+                continue;
+            }
+        }
         int gi = glyph_of(f, ch);
         if (gi < 0) gi = glyph_of(f, '?');
         if (gi >= 0) pen += glyph(dst, xf, f, gi, pen, y, scale, rgba);

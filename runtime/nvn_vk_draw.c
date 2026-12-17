@@ -3529,6 +3529,8 @@ static void dbg_prepare(void) {
     }
     int visible = dbg_visible() && mw >= 64 && mh >= 32;
     if (g_dw.state == 2 && !visible) InterlockedExchange(&g_dw.state, 0);       /* drawn, but no longer wanted */
+    {   int dbg_closing(void);
+        if (!visible && dbg_closing()) return; }      /* closed a moment ago: the last picture fades out (dbg_blit) */
     if (!visible) { InterlockedExchange(&g_dbg_pub, -1); return; }
     if (g_dw.state == 0) {
         if (g_dbg_pub >= 0 && !dbg_dirty() && W == g_dbg_W && H == g_dbg_H) return;
@@ -3593,6 +3595,7 @@ static void dbg_prepare(void) {
     g_dbg.fresh[n] = 0;
     g_dbg_w = w; g_dbg_h = h; g_dbg_x = x; g_dbg_y = y; g_dbg_W = W; g_dbg_H = H;
     InterlockedExchange(&g_dbg_pub, n);
+    {   void dbg_published(void); dbg_published(); }      /* debug_menu.c: its animation goes with the picture shown */
 }
 /* any thread: the published picture over swapchain image `index` (TRANSFER_DST layout) by cb: blended with the name tags'
  * pipeline (the pictures have alpha: rounded boxes, shadows), blitted where that pipeline is not there */
@@ -3607,7 +3610,8 @@ static void swap_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
 }
 /* view (GENERAL layout, premultiplied alpha; w x h used of an image tw x th) blended at (x, y) over swapchain image `index`
  * (TRANSFER_DST before and after); 0 = the blending pipeline is not there */
-static int blend_pic(VkCommandBuffer cb, uint32_t index, VkImageView view, int x, int y, int w, int h, int tw, int th) {
+/* scale about the picture's middle, dy pixels down, fade 0 (as it is) .. 1 (gone): the overlay's animations (debug_menu.c dbg_motion) */
+static int blend_pic_ex(VkCommandBuffer cb, uint32_t index, VkImageView view, int x, int y, int w, int h, int tw, int th, float scale, float dy, float fade) {
     VkImageView sv = g_tp.pipe && view ? tag_swap_view(index) : NULL;
     if (!sv) return 0;
     VkImage dst = V.images[index];
@@ -3623,8 +3627,8 @@ static int blend_pic(VkCommandBuffer cb, uint32_t index, VkImageView view, int x
     VkRect2D sc = {{0, 0}, V.extent};
     vkCmdSetViewport(cb, 0, 1, &vw);
     vkCmdSetScissor(cb, 0, 1, &sc);
-    float x0 = (float)x, y0 = (float)y;
-    float pc[8] = {x0 / W * 2 - 1, y0 / H * 2 - 1, (x0 + w) / W * 2 - 1, (y0 + h) / H * 2 - 1, (float)w / tw, (float)h / th, 0, 0};
+    float cx = (float)x + (float)w * 0.5f, cy = (float)y + (float)h * 0.5f + dy, hw = (float)w * 0.5f * scale, hh = (float)h * 0.5f * scale;
+    float pc[8] = {(cx - hw) / W * 2 - 1, (cy - hh) / H * 2 - 1, (cx + hw) / W * 2 - 1, (cy + hh) / H * 2 - 1, (float)w / tw, (float)h / th, fade, 0};
     VkDescriptorImageInfo ii = {g_tp.smp, view, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     wr.dstBinding = 0; wr.descriptorCount = 1; wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &ii;
@@ -3635,11 +3639,18 @@ static int blend_pic(VkCommandBuffer cb, uint32_t index, VkImageView view, int x
     swap_barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     return 1;
 }
+static int blend_pic(VkCommandBuffer cb, uint32_t index, VkImageView view, int x, int y, int w, int h, int tw, int th) {
+    return blend_pic_ex(cb, index, view, x, y, w, h, tw, th, 1.0f, 0.0f, 0.0f);
+}
+void dbg_motion(float *scale, float *dy, float *fade);           /* debug_menu.c: where the picture is in its animation */
 static void dbg_blit(VkCommandBuffer cb, uint32_t index) {
     LONG n = g_dbg_pub;
     if (n < 0 || !g_dbg.img[n]) return;
     VkImage dst = V.images[index];
-    if (blend_pic(cb, index, g_dbg.view[n], g_dbg_x, g_dbg_y, g_dbg_w, g_dbg_h, DBG_MAXW, DBG_MAXH)) return;
+    float scale = 1, dy = 0, fade = 0;
+    dbg_motion(&scale, &dy, &fade);
+    if (fade >= 0.999f) return;
+    if (blend_pic_ex(cb, index, g_dbg.view[n], g_dbg_x, g_dbg_y, g_dbg_w, g_dbg_h, DBG_MAXW, DBG_MAXH, scale, dy, fade)) return;
     VkImageBlit b;
     memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
@@ -3661,19 +3672,22 @@ typedef struct { VkImage img; VMem mem; VkImageView view; VkBuffer buf; VMem bme
 static TagPic g_tag[NTAG];
 static const char k_tag_vs[] =
     "#version 450\n"
-    "layout(push_constant) uniform P { vec4 rect; vec4 uv; } pc;\n"
+    "layout(push_constant) uniform P { vec4 rect; vec4 uv; } pc;\n"   /* uv.z: how far faded out (0 = as it is) */
     "layout(location = 0) out vec2 uv;\n"
+    "layout(location = 1) out float keep;\n"
     "void main() {\n"
     "    vec2 k = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);\n"
     "    uv = k * pc.uv.xy;\n"
+    "    keep = 1.0 - pc.uv.z;\n"
     "    gl_Position = vec4(mix(pc.rect.xy, pc.rect.zw, k), 0.0, 1.0);\n"
     "}\n";
 static const char k_tag_fs[] =
     "#version 450\n"
     "layout(set = 0, binding = 0) uniform sampler2D tex;\n"
     "layout(location = 0) in vec2 uv;\n"
+    "layout(location = 1) in float keep;\n"
     "layout(location = 0) out vec4 o;\n"
-    "void main() { o = texture(tex, uv); }\n";          /* premultiplied alpha */
+    "void main() { o = texture(tex, uv) * keep; }\n";   /* premultiplied alpha: all four channels faded */
 static VkShaderModule tag_module(int stage, const char *src) {
     uint32_t *words = NULL;
     size_t count = 0;

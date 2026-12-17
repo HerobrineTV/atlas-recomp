@@ -593,6 +593,17 @@ static void fs_QueryMountRomCacheSize(Ctx *c) {          /* (size_t *out) */
     RET(0);
 }
 
+/* PC port: the language folder the game reads its texts from (LocalizedData/<EUde, USen, ...>), for the overlay's own texts
+ * (smo_lang.c): what the game shows, whatever it was asked for */
+static volatile char g_game_lang[8];
+const char *fs_game_language(void) { return (const char *)g_game_lang; }
+static void note_language(const char *rel) {
+    const char *p = strstr(rel, "LocalizedData");
+    if (!p || (p[13] != '/' && p[13] != '\\')) return;
+    p += 14;
+    if (strlen(p) < 5 || (p[4] != '/' && p[4] != '\\') || !_strnicmp(p, "Comm", 4)) return;
+    if (memcmp((const char *)g_game_lang, p, 4)) { char l[8] = {p[0], p[1], p[2], p[3], 0}; memcpy((char *)g_game_lang, l, 8); printf("fs: the game reads its texts from LocalizedData/%s\n", l); }
+}
 static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const char *path, int mode) */
     char rel[MAX_PATH], path[MAX_PATH];
     Mount *m = NULL;
@@ -601,6 +612,7 @@ static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const
     fs_lock();
     uint32_t r = split_path(STR(1), &m, rel);
     if (!r && write && m->kind == MK_ROM) r = RESULT_PERMISSION_DENIED;
+    if (!r && m->kind == MK_ROM) note_language(rel);
     if (!r) {
         int found = view_path(m, rel, path) && !is_dir(path);
         if (!found) r = RESULT_PATH_NOT_FOUND;

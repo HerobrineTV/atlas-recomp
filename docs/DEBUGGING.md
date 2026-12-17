@@ -41,6 +41,10 @@ The end of every log has the counts that tell whether a run was healthy:
   from its own textures and fonts (`runtime/smo_hud.c`); `SMO_HUD=0` draws them the plain way.
   `SMO_HUD_DEMO=toast|join|keys|menu|perf|hint` shows one of them by itself, `SMO_HUD_DEMO=cycle` each in turn
   (six seconds each), to look at them without a session.
+  They come and go as the game's boxes do (blended in `nvn_vk_draw.c`, see `dbg_motion` in `runtime/debug_menu.c`).
+  The F1 menu plays the game's own menu sounds (`runtime/smo_uisound.c`, read from `SoundData` at run time);
+  `SMO_UI_SOUND=0` keeps it quiet. Their texts follow the language the game shows (German or English,
+  `runtime/smo_lang.c`); `SMO_UI_LANG=de|en` sets the overlay's language by itself.
 
 ## Shaders
 

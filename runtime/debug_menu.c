@@ -26,6 +26,9 @@
 #include <psapi.h>
 #include "gfx_options.h"
 #include "smo_hud.h"
+#include "smo_uisound.h"
+#include "smo_lang.h"
+#define T(s) ui_trf(s)                 /* a text of the overlay in the game's language (smo_lang.c) */
 
 int coop_join_screen(char *head, size_t hc, char *l1, size_t c1, char *l2, size_t c2, float *prog);   /* coop_save.c */
 
@@ -165,6 +168,7 @@ static void ini_get(const char *path, const char *key, char *out, size_t cap) { 
 }
 static void settings_init(void) {
     if (g_overlay >= 0) return;
+    uisnd_prepare();                              /* the game's menu sounds, read on a thread of their own */
     char p[MAX_PATH], v[64];
     cfg_path("graphics.ini", p, sizeof p);
     ini_get(p, "performance_overlay", v, sizeof v);
@@ -221,7 +225,7 @@ static void textu(HDC dc, int x, int y, COLORREF c, const char *utf8) {      /* 
     int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, 256);
     SetTextColor(dc, c); if (n > 1) TextOutW(dc, x, y, w, n - 1);
 }
-static void note(const char *s) { snprintf(g_note, sizeof g_note, "%s", s); g_note_until = GetTickCount64() + 3500; InterlockedExchange(&g_dirty, 1); }
+static void note(const char *s) { char tb[160]; snprintf(g_note, sizeof g_note, "%s", ui_tr(s, tb, sizeof tb)); g_note_until = GetTickCount64() + 3500; InterlockedExchange(&g_dirty, 1); }
 
 static GfxOptions *opts(void) { return (GfxOptions *)gfx_options(); }     /* a static struct in gfx_options.c: changed in place */
 static const char *const k_overlay[] = {"Off", "FPS", "Detailed"};
@@ -236,7 +240,7 @@ enum { E_OVERLAY, E_CORNER, E_VSYNC, E_WAIT, E_ANISO, E_SCALE, E_VOLUME, E_UNF, 
 static const char *const k_label[E_COUNT] = {"Performance overlay", "Overlay position", "VSync", "Missing shader", "Anisotropic filtering",
     "Resolution scale", "Volume", "When in background", "Mouse camera", "Mouse sensitivity", "Invert mouse Y", "Controller (player 1)",
     "Toggle fullscreen (F11)", "Screenshot (F12)", "Save settings", "Close"};
-static const char *const k_group[E_COUNT] = {"PERFORMANCE", NULL, "GRAPHICS", NULL, NULL, NULL, "AUDIO & INPUT", NULL, NULL, NULL, NULL, NULL, "TOOLS", NULL, NULL, NULL};
+static const char *const k_group[E_COUNT] = {"PERFORMANCE", NULL, "GRAPHICS", NULL, NULL, NULL, "AUDIO AND INPUT", NULL, NULL, NULL, NULL, NULL, "TOOLS", NULL, NULL, NULL};
 /* PC port: which pad is player 1 (controllers.ini [players] player1 = <GUID> | auto); nnpad_sdl.c reloads the file within a
  * second and hands the slot over. Automatic = the first pad that comes (shared with the keyboard). */
 int nnpad_devices(char (*names)[80], char (*guids)[40], int max);
@@ -272,7 +276,7 @@ static void value_text(int e, char *out, size_t cap) {
     case E_VSYNC: snprintf(out, cap, "%s", k_vsync[go->present & 3]); break;
     case E_WAIT: snprintf(out, cap, "%s", k_wait[go->shader_skip ? 1 : 0]); break;
     case E_ANISO: if (go->aniso) snprintf(out, cap, "%dx", go->aniso); else snprintf(out, cap, "Game default"); break;
-    case E_SCALE: snprintf(out, cap, "%d%%  (restart)", (int)(go->scale * 100 + 0.5f)); break;
+    case E_SCALE: snprintf(out, cap, T("%d%%  (restart)"), (int)(go->scale * 100 + 0.5f)); break;
     case E_VOLUME: snprintf(out, cap, "%d%%", g_volume); break;
     case E_UNF: snprintf(out, cap, "%s", k_unf[go->unfocused % 3]); break;
     case E_MCAM: snprintf(out, cap, "%s", nnpad_mouse_camera() ? "On" : "Off"); break;
@@ -281,6 +285,8 @@ static void value_text(int e, char *out, size_t cap) {
     case E_PAD: pad_value(out, cap); break;
     default: out[0] = 0;
     }
+    {   char tb[96]; const char *t = ui_tr(out, tb, sizeof tb);   /* "On", "Automatic", ...: in the game's language */
+        if (t != out) snprintf(out, cap, "%s", t); }
 }
 static void change(int e, int dir) {      /* window thread */
     GfxOptions *go = opts();
@@ -336,30 +342,42 @@ static void activate(int e) {             /* window thread */
 /* PC port: the key overview (controllers.ini [hotkeys] keys_overlay, F3): every binding of the keyboard, the shortcuts
  * and the buttons of a converted Switch code mod (exefs.c, keybinds.ini). Shown while the menu is closed. */
 static volatile LONG g_keys;
+static volatile LONG64 g_sel_at;                   /* when the menu's row was chosen: its bar swells a moment (sel_bounce) */
+static void sel_moved(void) { InterlockedExchange64(&g_sel_at, (LONG64)GetTickCount64()); }
+static float sel_bounce(void) {                    /* 1 .. 0 over a quarter second, with a small swing below 0 */
+    float t = (float)((LONG64)GetTickCount64() - g_sel_at) / 260.0f;
+    if (t >= 1 || t < 0) return 0;
+    return (1 - t) * cosf(t * 4.7f);
+}
 int nnpad_kb_vk(int idx);
 int nnpad_hotkey_vk(int which);
 int exefs_keybind_lines(const char **out, int max);
-static const char *const k_key_label[26] = {"Jump / confirm (A)", "Back (B)", "Cap (X)", "Cap throw (Y)", "Left stick press", "Right stick press",
-    "Camera behind (L)", "R", "Crouch / roll (ZL)", "Crouch (ZR)", "Pause (+)", "Map (-)", "D-pad left", "D-pad up", "D-pad right",
+static const char *const k_key_label[26] = {"Jump / confirm", "Back", "Cap", "Cap throw", "Left stick press", "Right stick press",
+    "Camera behind", "Button R", "Crouch / roll", "Crouch", "Pause", "Map", "D-pad left", "D-pad up", "D-pad right",
     "D-pad down", "Move left", "Move forward", "Move right", "Move back", "Camera left", "Camera up", "Camera right", "Camera down",
     "Shake (motion)", "Spin throw"};
+/* the controller's button for each, as the game draws it (DeviceFont80: A B X Y, L R ZL ZR, + -, the D-pad, the sticks);
+ * 0 = none. The plain picture writes the names instead (k_key_btn). */
+static const unsigned short k_key_icon[26] = {0xe0e0, 0xe0e1, 0xe0e2, 0xe0e3, 0xe104, 0xe105, 0xe0e4, 0xe0e5, 0xe0e6, 0xe0e7, 0xe0ef, 0xe0f0,
+    0xe0ed, 0xe0eb, 0xe0ee, 0xe0ec, 0xe101, 0xe101, 0xe101, 0xe101, 0xe102, 0xe102, 0xe102, 0xe102, 0, 0};
+static const char *const k_key_btn[26] = {"A", "B", "X", "Y", "LS", "RS", "L", "R", "ZL", "ZR", "+", "-", "", "", "", "", "", "", "", "", "", "", "", "", "", ""};
 static void vk_name(int vk, char *out, size_t cap) {
     if (!vk) { snprintf(out, cap, "-"); return; }
     switch (vk) {
-    case VK_LBUTTON: snprintf(out, cap, "Left mouse"); return;
-    case VK_RBUTTON: snprintf(out, cap, "Right mouse"); return;
-    case VK_MBUTTON: snprintf(out, cap, "Middle mouse"); return;
-    case VK_XBUTTON1: snprintf(out, cap, "Mouse 4"); return;
-    case VK_XBUTTON2: snprintf(out, cap, "Mouse 5"); return;
+    case VK_LBUTTON: snprintf(out, cap, "%s", T("Left mouse")); return;
+    case VK_RBUTTON: snprintf(out, cap, "%s", T("Right mouse")); return;
+    case VK_MBUTTON: snprintf(out, cap, "%s", T("Middle mouse")); return;
+    case VK_XBUTTON1: snprintf(out, cap, "%s", T("Mouse 4")); return;
+    case VK_XBUTTON2: snprintf(out, cap, "%s", T("Mouse 5")); return;
     }
-    static const struct { int vk; const char *n; } en[] = {        /* English, as the rest of the overlay (GetKeyNameText follows the keyboard's language) */
+    static const struct { int vk; const char *n; } en[] = {        /* in the overlay's language (GetKeyNameText follows the keyboard's) */
         {VK_SPACE, "Space"}, {VK_SHIFT, "Shift"}, {VK_LSHIFT, "Left Shift"}, {VK_RSHIFT, "Right Shift"}, {VK_CONTROL, "Ctrl"},
         {VK_LCONTROL, "Left Ctrl"}, {VK_RCONTROL, "Right Ctrl"}, {VK_MENU, "Alt"}, {VK_TAB, "Tab"}, {VK_ESCAPE, "Esc"},
         {VK_RETURN, "Enter"}, {VK_BACK, "Backspace"}, {VK_LEFT, "Left"}, {VK_RIGHT, "Right"}, {VK_UP, "Up"}, {VK_DOWN, "Down"},
         {VK_INSERT, "Insert"}, {VK_DELETE, "Delete"}, {VK_HOME, "Home"}, {VK_END, "End"}, {VK_PRIOR, "Page Up"}, {VK_NEXT, "Page Down"},
         {VK_CAPITAL, "Caps Lock"},
     };
-    for (size_t i = 0; i < sizeof en / sizeof en[0]; i++) if (en[i].vk == vk) { snprintf(out, cap, "%s", en[i].n); return; }
+    for (size_t i = 0; i < sizeof en / sizeof en[0]; i++) if (en[i].vk == vk) { snprintf(out, cap, "%s", T(en[i].n)); return; }
     if (vk >= VK_F1 && vk <= VK_F24) { snprintf(out, cap, "F%d", vk - VK_F1 + 1); return; }
     UINT sc = MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC);
     LONG l = (LONG)(sc << 16);
@@ -377,20 +395,20 @@ static RECT g_panel_rc;
 int dbg_on_key(int vk) {
     settings_init();
     {   int nnpad_hotkey_vk(int which); int hk = nnpad_hotkey_vk(1);         /* controllers.ini [hotkeys] debug_menu (F1 by default) */
-        if (hk && vk == hk) { InterlockedExchange(&g_open, !g_open); InterlockedExchange(&g_dirty, 1); return 1; }
+        if (hk && vk == hk) { InterlockedExchange(&g_open, !g_open); uisnd_play(g_open ? UISND_OPEN : UISND_BACK); InterlockedExchange(&g_dirty, 1); return 1; }
         int ck = nnpad_hotkey_vk(3);                                         /* console (F9): console.c */
         if (ck && vk == ck) { void console_toggle(void); console_toggle(); return 1; }
         int kk = nnpad_hotkey_vk(2);                                         /* keys_overlay (F3) */
-        if (kk && vk == kk) { InterlockedExchange(&g_keys, !g_keys); InterlockedExchange(&g_dirty, 1); return 1; } }
+        if (kk && vk == kk) { InterlockedExchange(&g_keys, !g_keys); if (!g_open) uisnd_play(g_keys ? UISND_OPEN : UISND_BACK); InterlockedExchange(&g_dirty, 1); return 1; } }
     if (!g_open) return 0;
     lock();
     switch (vk) {
-    case VK_UP: g_sel = (g_sel + E_COUNT - 1) % E_COUNT; break;
-    case VK_DOWN: g_sel = (g_sel + 1) % E_COUNT; break;
-    case VK_LEFT: if (g_sel < E_FULL) change(g_sel, -1); break;
-    case VK_RIGHT: if (g_sel < E_FULL) change(g_sel, 1); break;
-    case VK_RETURN: case VK_SPACE: activate(g_sel); break;
-    case VK_ESCAPE: InterlockedExchange(&g_open, 0); break;
+    case VK_UP: g_sel = (g_sel + E_COUNT - 1) % E_COUNT; sel_moved(); uisnd_play(UISND_SELECT); break;
+    case VK_DOWN: g_sel = (g_sel + 1) % E_COUNT; sel_moved(); uisnd_play(UISND_SELECT); break;
+    case VK_LEFT: if (g_sel < E_FULL) { change(g_sel, -1); uisnd_play(UISND_CHANGE); } break;
+    case VK_RIGHT: if (g_sel < E_FULL) { change(g_sel, 1); uisnd_play(UISND_CHANGE); } break;
+    case VK_RETURN: case VK_SPACE: uisnd_play(g_sel == E_CLOSE ? UISND_BACK : UISND_DECIDE); activate(g_sel); break;
+    case VK_ESCAPE: InterlockedExchange(&g_open, 0); uisnd_play(UISND_BACK); break;
     default: unlock(); return 0;      /* other keys (F11, F12, ...) go on as usual */
     }
     InterlockedExchange(&g_dirty, 1);
@@ -404,12 +422,13 @@ int dbg_on_mouse(int msg, int x, int y) {
     lock();
     for (int e = 0; e < E_COUNT; e++) {
         if (!PtInRect(&g_item_rc[e], pt)) continue;
-        if (msg == WM_MOUSEMOVE) { if (g_sel != e) { g_sel = e; InterlockedExchange(&g_dirty, 1); } }
+        if (msg == WM_MOUSEMOVE) { if (g_sel != e) { g_sel = e; sel_moved(); uisnd_play(UISND_SELECT); InterlockedExchange(&g_dirty, 1); } }
         else if (msg == WM_LBUTTONDOWN) {
             g_sel = e;
+            uisnd_play(e < E_FULL ? UISND_CHANGE : e == E_CLOSE ? UISND_BACK : UISND_DECIDE);
             if (e < E_FULL) { int mid = (g_item_rc[e].left + g_item_rc[e].right) / 2; change(e, x < mid + (g_item_rc[e].right - g_item_rc[e].left) / 6 && x > mid ? -1 : 1); }
             else activate(e);
-        } else if (msg == WM_RBUTTONDOWN && e < E_FULL) { g_sel = e; change(e, -1); }
+        } else if (msg == WM_RBUTTONDOWN && e < E_FULL) { g_sel = e; change(e, -1); uisnd_play(UISND_CHANGE); }
         break;
     }
     unlock();
@@ -500,25 +519,26 @@ static float hud_stats(float x, float y, float w, float k, const DbgInfo *in, in
     float cy = y;
     double f = g_shown_fps > 1 ? g_shown_fps : g_fps;
     float fw = hud_text(x, cy, 30 * k, g_shown_fps > 1 ? 0x78e6a0ffu : fps_colour(g_fps), HUD_TITLE | HUD_SHADOW, "%.0f FPS", f);
-    if (g_shown_fps > 1) hud_text(x + fw + 14 * k, cy + 9 * k, 19 * k, C_WHITE, HUD_SHADOW, "game %.0f fps   %.2f ms   1%% low %.0f", g_fps, g_avg, g_low1);
-    else hud_text(x + fw + 14 * k, cy + 9 * k, 19 * k, C_WHITE, HUD_SHADOW, "%.2f ms   worst %.1f   1%% low %.0f", g_avg, g_worst, g_low1);
+    if (g_shown_fps > 1) hud_text(x + fw + 14 * k, cy + 9 * k, 19 * k, C_WHITE, HUD_SHADOW, T("game %.0f fps   %.2f ms   1%% low %.0f"), g_fps, g_avg, g_low1);
+    else hud_text(x + fw + 14 * k, cy + 9 * k, 19 * k, C_WHITE, HUD_SHADOW, T("%.2f ms   worst %.1f   1%% low %.0f"), g_avg, g_worst, g_low1);
     cy += 40 * k;
     if (compact) return cy - y;                          /* a low window: the F1 menu without the graph and the numbers */
     hud_graph(x, cy, w, 56 * k, k); cy += 66 * k;
     PROCESS_MEMORY_COUNTERS_EX pm; memset(&pm, 0, sizeof pm); pm.cb = sizeof pm;
     K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm);
     float lh = 26 * k, px = 18 * k;
-    hud_text(x, cy, px, C_DIM, HUD_SHADOW, "Draws %lld   Shader jobs %lld", in->draws, in->jobs); cy += lh;
+    hud_text(x, cy, px, C_DIM, HUD_SHADOW, T("Draws %lld   Shader jobs %lld"), in->draws, in->jobs); cy += lh;
     hud_text(x, cy, px, C_DIM, HUD_SHADOW, "RAM %llu MB   VRAM %lld MB", (unsigned long long)(pm.WorkingSetSize >> 20), in->vk_mem_mb); cy += lh;
     {   int interp = gfx_options()->interp, mult = gfx_options()->interp_mult;
-        if (interp) { hud_text(x, cy, px, C_DIM, HUD_SHADOW, "Frame generation %s%s", mult ? "x" : "display", mult ? (const char *[]){"", "", "2", "3", "4", "5", "6"}[mult < 7 ? mult : 2] : ""); cy += lh; } }
-    hud_text(x, cy, px, C_DIM, HUD_SHADOW, "%dx%d   scale %d%%   vsync %s", in->width, in->height, (int)(gfx_options()->scale * 100 + .5f), (gfx_options()->present & 3) == 1 ? "on" : (gfx_options()->present & 3) == 2 ? "off" : (gfx_options()->present & 3) == 3 ? "mailbox" : "clock");
+        if (interp) { hud_text(x, cy, px, C_DIM, HUD_SHADOW, T("Frame generation %s%s"), mult ? "x" : T("display"), mult ? (const char *[]){"", "", "2", "3", "4", "5", "6"}[mult < 7 ? mult : 2] : ""); cy += lh; } }
+    hud_text(x, cy, px, C_DIM, HUD_SHADOW, T("%dx%d   scale %d%%   vsync %s"), in->width, in->height, (int)(gfx_options()->scale * 100 + .5f), T((gfx_options()->present & 3) == 1 ? "on" : (gfx_options()->present & 3) == 2 ? "off" : (gfx_options()->present & 3) == 3 ? "mailbox" : "clock"));
     cy += lh;
     return cy - y;
 }
 static int stats_lines(void) { return 3 + (gfx_options()->interp ? 1 : 0); }
-static void key_cap(float x, float y, float h, float k, const char *name) {    /* a key's name on a small white key */
+static void key_cap(float x, float y, float h, float k, const char *name, float maxw) {    /* a key's name on a small white key, at most maxw wide */
     float px = 17 * k, tw = hud_text_width(name, px, 0), w = tw + 16 * k;
+    if (w > maxw && tw > 0) { float f = (maxw - 16 * k) / tw; if (f < 0.7f) f = 0.7f; px *= f; tw = hud_text_width(name, px, 0); w = tw + 16 * k; }   /* a long name: smaller letters */
     if (w < h * 1.4f) w = h * 1.4f;
     hud_panel(x, y, w, h, 6 * k, 0xf8f6f0ffu, 0);
     hud_rect(x + 3 * k, y + h - 3 * k, w - 6 * k, 2 * k, 0x00000018u);
@@ -545,7 +565,7 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
     float S = 14 * k, m = 14 * k, pad = 22 * k;
     float pw = 0, ph = 0;
     if (pop) {
-        const char *hd = g_pop[0].h[0] ? g_pop[0].h : "ACHIEVEMENT UNLOCKED";
+        const char *hd = g_pop[0].h[0] ? g_pop[0].h : T("ACHIEVEMENT UNLOCKED");
         int desc = g_pop[0].d[0] != 0;
         float hh = (desc ? 118 : 92) * k, cs = hh * 1.3f, tx0 = S + cs * 0.92f;
         if (!hud_begin(8, 8)) return -1;
@@ -602,24 +622,30 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
         if (!hud_begin((int)pw, (int)ph)) return -1;
         hud_panel(S, S, ww, wh, 22 * k, C_PANEL, 1);
         float x0 = S + pad, cy = S + pad;
-        hud_text(x0, cy, 32 * k, C_WHITE, HUD_TITLE | HUD_SHADOW, "Keys");
-        { char hn[32]; vk_name(nnpad_hotkey_vk(2), hn, sizeof hn); hud_text(S + ww - pad, cy + 10 * k, 18 * k, C_DIM, HUD_RIGHT | HUD_SHADOW, "%s closes", hn); }
+        hud_text(x0, cy, 32 * k, C_WHITE, HUD_TITLE | HUD_SHADOW, "%s", T("Keys"));
+        { char hn[32]; vk_name(nnpad_hotkey_vk(2), hn, sizeof hn); hud_text(S + ww - pad, cy + 10 * k, 18 * k, C_DIM, HUD_RIGHT | HUD_SHADOW, T("%s closes"), hn); }
         cy += 40 * k; hud_rect(x0, cy, ww - 2 * pad, 2 * k, 0xd8b43cc0u); cy += 6 * k;
         for (int i = 0; i < 26; i++) {
             char kn[40]; vk_name(nnpad_kb_vk(i), kn, sizeof kn);
             float cx = x0 + (float)(i / 13) * colw, ry = cy + (float)(i % 13) * lh;
-            hud_text(cx, ry + 6 * k, 19 * k, C_WHITE, HUD_SHADOW, "%s", k_key_label[i]);
-            key_cap(cx + colw * 0.6f, ry + 3 * k, lh - 7 * k, k, kn);
+            float iw = 32 * k;                            /* the labels in line, with a button in front or not */
+            if (k_key_icon[i]) {                          /* the game's button first, for those who play with a controller */
+                char ic[4] = {(char)(0xe0 | (k_key_icon[i] >> 12)), (char)(0x80 | ((k_key_icon[i] >> 6) & 0x3f)), (char)(0x80 | (k_key_icon[i] & 0x3f)), 0};
+                float bw = hud_text(cx, ry + 4 * k, 22 * k, C_WHITE, 0, "%s", ic) + 6 * k;
+                if (bw > iw) iw = bw;
+            }
+            hud_text(cx + iw, ry + 6 * k, 19 * k, C_WHITE, HUD_SHADOW, "%s", T(k_key_label[i]));
+            key_cap(cx + colw * 0.6f, ry + 3 * k, lh - 7 * k, k, kn, colw * 0.4f - 6 * k);
         }
         cy += 13 * lh + 12 * k;
-        hud_text(x0, cy, 22 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "Shortcuts"); cy += 34 * k;
+        hud_text(x0, cy, 22 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "%s", T("Shortcuts")); cy += 34 * k;
         {   static const char *const hl[4] = {"amiibo menu", "Debug menu", "This overview", "Console"};
             for (int i = 0; i < 4; i++) { char kn[40]; vk_name(nnpad_hotkey_vk(i), kn, sizeof kn); float cx = x0 + (float)(i / 2) * colw, ry = cy + (float)(i % 2) * lh;
-                hud_text(cx, ry + 6 * k, 19 * k, C_WHITE, HUD_SHADOW, "%s", hl[i]); key_cap(cx + colw * 0.6f, ry + 3 * k, lh - 7 * k, k, kn); }
+                hud_text(cx, ry + 6 * k, 19 * k, C_WHITE, HUD_SHADOW, "%s", T(hl[i])); key_cap(cx + colw * 0.6f, ry + 3 * k, lh - 7 * k, k, kn, colw * 0.4f - 6 * k); }
             cy += 2 * lh; }
-        hud_text(x0, cy + 4 * k, 18 * k, C_DIM, HUD_SHADOW, "F11 fullscreen   F12 screenshot   Alt frees the mouse"); cy += 30 * k;
+        hud_text(x0, cy + 4 * k, 18 * k, C_DIM, HUD_SHADOW, "%s", T("F11 fullscreen   F12 screenshot   Alt frees the mouse")); cy += 30 * k;
         if (nmod) {
-            cy += 12 * k; hud_text(x0, cy, 22 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "Mod buttons"); hud_text(S + ww - pad, cy + 4 * k, 17 * k, C_DIM, HUD_RIGHT | HUD_SHADOW, "keybinds.ini, launcher: Controls"); cy += 34 * k;
+            cy += 12 * k; hud_text(x0, cy, 22 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "%s", T("Mod buttons")); hud_text(S + ww - pad, cy + 4 * k, 17 * k, C_DIM, HUD_RIGHT | HUD_SHADOW, "%s", T("keybinds.ini, launcher: Controls")); cy += 34 * k;
             for (int i = 0; i < nmod; i++) hud_text(x0 + (float)(i & 1) * colw, cy + (float)(i / 2) * lh + 6 * k, 19 * k, C_WHITE, HUD_SHADOW, "%s", modl[i]);
         }
         *x = (int)((win_w - pw) / 2); *y = (int)((win_h - ph) / 2);
@@ -627,7 +653,7 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
         if (!hud_begin(8, 8)) return -1;
         double f = g_shown_fps > 1 ? g_shown_fps : g_fps;
         char a[32], b[32]; snprintf(a, sizeof a, "%.0f FPS", f);
-        if (g_shown_fps > 1) snprintf(b, sizeof b, "game %.0f", g_fps); else snprintf(b, sizeof b, "%.2f ms", g_avg);
+        if (g_shown_fps > 1) snprintf(b, sizeof b, T("game %.0f"), g_fps); else snprintf(b, sizeof b, "%.2f ms", g_avg);
         float aw = hud_text_width(a, 28 * k, HUD_TITLE), bw = hud_text_width(b, 18 * k, 0), hh = 50 * k;
         pw = aw + bw + 14 * k + hh + 2 * S; ph = hh + 2 * S;
         if (!hud_begin((int)pw, (int)ph)) return -1;
@@ -647,8 +673,8 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
         hud_panel(S, S, ww, wh, 22 * k, C_PANEL, 1);
         float x0 = S + pad, cy = S + pad, iw = ww - 2 * pad;
         if (open) {
-            hud_text(x0, cy, 32 * k, C_WHITE, HUD_TITLE | HUD_SHADOW, "Debug menu");
-            hud_text(S + ww - pad, cy + 10 * k, 18 * k, C_DIM, HUD_RIGHT | HUD_SHADOW, "Esc close");
+            hud_text(x0, cy, 32 * k, C_WHITE, HUD_TITLE | HUD_SHADOW, "%s", T("Debug menu"));
+            hud_text(S + ww - pad, cy + 10 * k, 18 * k, C_DIM, HUD_RIGHT | HUD_SHADOW, "%s", T("Esc close"));
             cy += 42 * k; hud_rect(x0, cy, iw, 2 * k, 0xd8b43cc0u); cy += 8 * k;
         }
         cy += hud_stats(x0, cy, iw, k, in, compact) + 6 * k;
@@ -656,20 +682,21 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
             float ox = (float)m - S, oy = (float)m - S;            /* where the picture goes: the rows' mouse rectangles */
             lock();
             for (int e = 0; e < E_COUNT; e++) {
-                if (k_group[e]) { cy += gh - 32 * k; hud_text(x0, cy, 20 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "%s", k_group[e]); cy += 32 * k; }
+                if (k_group[e]) { cy += gh - 32 * k; hud_text(x0, cy, 20 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "%s", T(k_group[e])); cy += 32 * k; }
                 float rx = x0 - 8 * k, rw = iw + 16 * k, rh = lh - 4 * k;
                 char v[64]; value_text(e, v, sizeof v);
                 if (e == g_sel) {
-                    hud_bar(rx, cy, rw, rh, 10 * k);
-                    hud_cursor(rx + 4 * k, cy - 3 * k, 36 * k);
-                    hud_text(x0 + 38 * k, cy + (lh - 4 * k - 22 * k) * 0.5f, 20 * k, C_DARK, 0, "%s", k_label[e]);
+                    float b = sel_bounce() * 5 * k;          /* chosen a moment ago: the bar swells and settles, as the game's */
+                    hud_bar(rx - b, cy - b * 0.5f, rw + 2 * b, rh + b, 10 * k);
+                    hud_cursor(rx + 4 * k - b, cy - 3 * k, 36 * k);
+                    hud_text(x0 + 38 * k, cy + (lh - 4 * k - 22 * k) * 0.5f, 20 * k, C_DARK, 0, "%s", T(k_label[e]));
                     if (v[0]) {
                         float vx = x0 + iw - 26 * k;
                         float vw = hud_text(vx, cy + (lh - 4 * k - 22 * k) * 0.5f, 20 * k, C_DARK, HUD_RIGHT, "%s", v);
                         if (e < E_FULL) { hud_arrow(vx - vw - 14 * k, cy + rh * 0.5f, 18 * k, 1, C_DARK); hud_arrow(x0 + iw - 8 * k, cy + rh * 0.5f, 18 * k, 0, C_DARK); }
                     }
                 } else {
-                    hud_text(x0 + 8 * k, cy + (lh - 4 * k - 22 * k) * 0.5f, 20 * k, C_WHITE, HUD_SHADOW, "%s", k_label[e]);
+                    hud_text(x0 + 8 * k, cy + (lh - 4 * k - 22 * k) * 0.5f, 20 * k, C_WHITE, HUD_SHADOW, "%s", T(k_label[e]));
                     if (v[0]) hud_text(x0 + iw - 26 * k, cy + (lh - 4 * k - 22 * k) * 0.5f, 20 * k, 0xffe58cffu, HUD_RIGHT | HUD_SHADOW, "%s", v);
                 }
                 g_item_rc[e].left = (LONG)(ox + rx); g_item_rc[e].top = (LONG)(oy + cy); g_item_rc[e].right = (LONG)(ox + rx + rw); g_item_rc[e].bottom = (LONG)(oy + cy + lh);
@@ -679,7 +706,7 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
             unlock();
             if (g_note[0]) { cy += 6 * k; hud_text(x0, cy, 19 * k, C_GOLD, HUD_SHADOW, "%s", g_note); cy += 26 * k; }
             cy += 10 * k;
-            hud_text(x0, cy, 17 * k, C_DIM, HUD_SHADOW, "Up/Down select   Left/Right change   Enter run");
+            hud_text(x0, cy, 17 * k, C_DIM, HUD_SHADOW, "%s", T("Up/Down select   Left/Right change   Enter run"));
             *x = (int)ox; *y = (int)oy;
         } else {
             *x = (g_corner & 1) ? (int)(win_w - pw - m + S) : (int)(m - S); *y = (g_corner & 2) ? (int)(win_h - ph - m + S) : (int)(m - S);
@@ -706,6 +733,48 @@ static void dbg_dump(const unsigned char *bgra, int pw, int ph, int pop) {
     }
 }
 static int render_locked(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, const DbgInfo *in, int *w, int *h, int *x, int *y);
+/* ---------------------------------------------------------------- the animations (as the game's boxes come and go)
+ * Done where the picture is blended over the frame (nvn_vk_draw.c dbg_blit, every shown frame): scaled about its middle,
+ * moved and faded, never drawn again for it. The pop-up drops in from above with a small overshoot and rises away; the
+ * boxes (menu, key overview, joining box, title hint) grow from a little smaller; everything fades out when closed. */
+enum { K_NONE, K_POP, K_JOIN, K_MENU, K_KEYS, K_HINT, K_PERF };
+static volatile LONG g_kind, g_kind_drawn, g_was_visible;   /* g_kind: of the picture shown; g_kind_drawn: of the last one made */
+static volatile LONG64 g_kind_at, g_hide_at;
+static volatile LONG g_motion_k1000 = 1000;               /* the picture's scale (window height / 1080) x 1000 */
+static float ease_back(float t) { if (t >= 1) return 1; if (t <= 0) return 0; float c1 = 1.70158f, c3 = c1 + 1, u = t - 1; return 1 + c3 * u * u * u + c1 * u * u; }
+static float ease_out(float t) { if (t >= 1) return 1; if (t <= 0) return 0; float u = 1 - t; return 1 - u * u * u; }
+static void set_kind(int kind) { InterlockedExchange(&g_kind_drawn, kind); }
+void dbg_published(void) {                        /* nvn_vk_draw.c: a new picture is shown (render thread) */
+    LONG kind = g_kind_drawn;
+    if (kind != g_kind) { InterlockedExchange64(&g_kind_at, (LONG64)GetTickCount64()); InterlockedExchange(&g_kind, kind); }
+}
+int dbg_closing(void) { LONG64 h = g_hide_at; return h && (LONG64)GetTickCount64() - h < 160; }
+void dbg_motion(float *scale, float *dy, float *fade) {
+    LONG64 now = (LONG64)GetTickCount64(), hide = g_hide_at;
+    float k = (float)g_motion_k1000 / 1000.0f;
+    *scale = 1; *dy = 0; *fade = 0;
+    if (hide && g_kind == K_POP) { *fade = 1; return; }  /* a pop-up has already risen away */
+    if (hide) {                                            /* closed: fades out, a little smaller */
+        float t = (float)(now - hide) / 160.0f;
+        *fade = t >= 1 ? 1 : ease_out(t); *scale = 1 - 0.04f * *fade;
+        return;
+    }
+    int kind = g_kind;
+    if (kind == K_NONE) { *fade = 1; return; }            /* opened again: the old picture is not shown, the new one comes */
+    if (kind == K_POP) {
+        LONG64 until = (LONG64)g_pop_until, start = until - 5000;
+        if (!until) { *fade = 1; return; }                 /* gone (the next picture is being made) */
+        float t = (float)(now - start) / 320.0f, out = (float)(until - now) / 260.0f;
+        *dy = -(1 - ease_back(t)) * 46 * k; *scale = 0.9f + 0.1f * ease_back(t);
+        float a = t * 2.5f; if (a > 1) a = 1; if (a < 0) a = 0;
+        if (out < 1) { float o = out < 0 ? 0 : out; a *= o; *dy -= (1 - ease_out(o)) * 24 * k; }
+        *fade = 1 - a;
+    } else if (kind == K_MENU || kind == K_KEYS || kind == K_JOIN || kind == K_HINT) {
+        float t = (float)(now - g_kind_at) / 220.0f;
+        *scale = 0.92f + 0.08f * ease_back(t);
+        float a = t * 2.0f; *fade = a >= 1 ? 0 : 1 - a;
+    }
+}
 /* the Vulkan back end's picture thread (nvn_vk_draw.c): the whole picture under the lock (the key and mouse handlers, the
  * pop-ups of other threads wait the few milliseconds); a change made while it is drawn marks the next one */
 int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, const DbgInfo *in, int *w, int *h, int *x, int *y) {
@@ -730,11 +799,19 @@ static int render_locked(unsigned char *bgra, int maxw, int maxh, int win_w, int
         snprintf(jh, sizeof jh, "Joining Player 1's game"); snprintf(j1, sizeof j1, t < 0.3f ? "Connecting ..." : "Receiving the host's save");
         snprintf(j2, sizeof j2, "File 1   %d of 2098 KB", (int)(t * 2098)); jp = t < 0.3f ? -1.0f : (t - 0.3f) / 0.7f;
     }
+    if (join) {                                   /* the joining box in the game's language */
+        char tb[160]; const char *t;
+        if ((t = ui_tr(jh, tb, sizeof tb)) != jh) snprintf(jh, sizeof jh, "%s", t);
+        if ((t = ui_tr(j1, tb, sizeof tb)) != j1) snprintf(j1, sizeof j1, "%s", t);
+        if ((t = ui_tr(j2, tb, sizeof tb)) != j2) snprintf(j2, sizeof j2, "%s", t);
+    }
     int hint = !open && !keys && !pop && !join && !mode && g_hint[0];
     if (pop || join) mode = 0;
     if (!open && !mode && !keys && !pop && !hint && !join) return 0;
     const char *modl[24]; int nmod = keys ? exefs_keybind_lines(modl, 24) : 0;
     if (g_note_until && GetTickCount64() > g_note_until) { g_note_until = 0; g_note[0] = 0; }
+    set_kind(open ? K_MENU : keys ? K_KEYS : join ? K_JOIN : pop ? K_POP : hint ? K_HINT : K_PERF);
+    {   double mk = win_h / 1080.0; if (mk < 0.7) mk = 0.7; if (mk > 2.0) mk = 2.0; InterlockedExchange(&g_motion_k1000, (LONG)(mk * 1000)); }
     {   int r = hud_picture(bgra, maxw, maxh, win_w, win_h, in, w, h, x, y, open, mode, keys, join, pop, hint, jh, j1, j2, jp, modl, nmod);
         if (r > 0) dbg_dump(bgra, *w, *h, pop);
         if (r >= 0) return r; }
@@ -801,7 +878,7 @@ static int render_locked(unsigned char *bgra, int maxw, int maxh, int win_w, int
         for (int i = 0; i < 26; i++) {
             char kn[40]; vk_name(nnpad_kb_vk(i), kn, sizeof kn);
             int cx = pad + (i / 13) * colw, ry = y0 + (i % 13) * lh;
-            text(dc, cx, ry, white, "%s", k_key_label[i]);
+            text(dc, cx, ry, white, k_key_btn[i][0] ? "%s (%s)" : "%s", T(k_key_label[i]), k_key_btn[i]);
             text(dc, cx + (int)(colw * 0.58), ry, green, "%s", kn);
         }
         cy = y0 + 13 * lh + (int)(8 * k);
@@ -978,6 +1055,7 @@ int dbg_dirty(void) {
     static ULONGLONG last;
     if (g_dirty) return 1;
     ULONGLONG now = GetTickCount64();
+    if (g_open && now - (ULONGLONG)g_sel_at < 300 && now - last >= 16) { last = now; return 1; }   /* the chosen row's swell */
     if (now - last >= 100 && (join_shown() || hud_demo())) { last = now; return 1; }
     return 0;
 }
@@ -989,6 +1067,11 @@ int dbg_visible(void) {
     if (demo_is("toast") && !g_npop) dbg_toast("ONLINE", "Player 2 joined your game", "2 players are playing now");
     int v = hud_demo() ? 1 : g_open || g_overlay || g_keys || (g_pop_until && g_npop) || g_hint[0] || join_shown();
     unlock();
+    if (v != g_was_visible) {                              /* opened: from the start of its animation; closed: fade out */
+        InterlockedExchange(&g_was_visible, v);
+        if (v) { InterlockedExchange64(&g_hide_at, 0); InterlockedExchange(&g_kind, K_NONE); InterlockedExchange(&g_kind_drawn, K_NONE); }
+        else InterlockedExchange64(&g_hide_at, (LONG64)GetTickCount64());
+    }
     InterlockedExchange(&last, v);
     return v;
 }
@@ -996,9 +1079,10 @@ int dbg_visible(void) {
 void dbg_toast(const char *heading, const char *title, const char *text) {
     lock();
     if (g_npop < 16) {
-        snprintf(g_pop[g_npop].h, sizeof g_pop[0].h, "%s", heading ? heading : "");
-        snprintf(g_pop[g_npop].t, sizeof g_pop[0].t, "%s", title ? title : "");
-        snprintf(g_pop[g_npop].d, sizeof g_pop[0].d, "%s", text ? text : "");
+        char t1[160], t2[160], t3[256];               /* in the game's language (smo_lang.c), what the overlay knows */
+        snprintf(g_pop[g_npop].h, sizeof g_pop[0].h, "%s", heading ? ui_tr(heading, t1, sizeof t1) : "");
+        snprintf(g_pop[g_npop].t, sizeof g_pop[0].t, "%s", title ? ui_tr(title, t2, sizeof t2) : "");
+        snprintf(g_pop[g_npop].d, sizeof g_pop[0].d, "%s", text ? ui_tr(text, t3, sizeof t3) : "");
         g_npop++;
     }
     unlock();
@@ -1006,6 +1090,7 @@ void dbg_toast(const char *heading, const char *title, const char *text) {
 }
 /* smo_online.c: the line in the corner while the title screen is shown; NULL or "" hides it */
 void dbg_hint(const char *text) {
+    char tb[160]; if (text) text = ui_tr(text, tb, sizeof tb);
     lock();
     if (strcmp(g_hint, text ? text : "")) { snprintf(g_hint, sizeof g_hint, "%s", text ? text : ""); InterlockedExchange(&g_dirty, 1); }
     unlock();

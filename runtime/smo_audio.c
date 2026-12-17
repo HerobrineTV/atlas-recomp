@@ -210,7 +210,18 @@ static void sink_open(void) {
         printf("smo_audio: host volume %d%%%s\n", percent, percent ? "" : " (test copy: silent; SMO_VOLUME=<0..100> to change)");
     }
 }
+int uisnd_mix(float *lr, unsigned frames, int rate);     /* smo_uisound.c: the runtime's own menu sounds */
 static void sink_submit(void) {                   /* the block g_wcur is full */
+    {   /* the menu sounds of the F1 menu (smo_uisound.c), mixed in before the device's volume, so they follow it */
+        static float ui[SINK_BLOCK * 2];
+        memset(ui, 0, sizeof ui);
+        if (uisnd_mix(ui, SINK_BLOCK, 48000))
+            for (int i = 0; i < SINK_BLOCK * 2; i++) {
+                int v = g_wbuf[g_wcur][i] + (int)ui[i];
+                g_wbuf[g_wcur][i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+            }
+    }
+    if (g_wav) { fwrite(g_wbuf[g_wcur], 4, SINK_BLOCK, g_wav); g_wav_frames += SINK_BLOCK; }   /* the capture: whole blocks, as they go out */
     WAVEHDR *h = &g_wh[g_wcur];
     if (h->dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(g_wo, h, sizeof *h);
     memset(h, 0, sizeof *h);
@@ -274,7 +285,6 @@ static void audio_sink_out(const Sink *s, uint64_t mb, uint32_t ns) {
         uint32_t a = (uint32_t)(li < 0 ? -li : li); if (a > g_sink_peak) g_sink_peak = a;
         if (g_wfill == 0 && (g_wh[g_wcur].dwFlags & WHDR_PREPARED) && !(g_wh[g_wcur].dwFlags & WHDR_DONE)) { g_sink_dropped += ns - i; return; }    /* all 16 blocks still queued */
         g_wbuf[g_wcur][g_wfill * 2] = (int16_t)li; g_wbuf[g_wcur][g_wfill * 2 + 1] = (int16_t)ri;
-        if (g_wav) { int16_t fr[2] = {(int16_t)li, (int16_t)ri}; fwrite(fr, 4, 1, g_wav); g_wav_frames++; }
         if (++g_wfill == SINK_BLOCK) sink_submit();
     }
     g_sink_frames++;

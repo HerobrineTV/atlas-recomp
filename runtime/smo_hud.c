@@ -80,7 +80,9 @@ static int load(void) {
     if (getenv("SMO_HUD") && !atoi(getenv("SMO_HUD"))) { printf("hud: the game's look is off (SMO_HUD=0)\n"); return 0; }
     DWORD t0 = GetTickCount();
     size_t fn = 0;
-    uint8_t *fonts = ui_menu_lang_arc("LayoutData/FontData.szs", &fn);
+    int ui_german(void);                                  /* smo_lang.c: the overlay's texts in German (the US fonts have no umlauts) */
+    uint8_t *fonts = ui_german() ? ui_arc("LocalizedData/EUde/LayoutData/FontData.szs", &fn) : NULL;
+    if (!fonts) fonts = ui_menu_lang_arc("LayoutData/FontData.szs", &fn);
     if (fonts) { A.title = ui_menu_font(fonts, fn, "TitleFont60.bffnt"); A.msg = ui_menu_font(fonts, fn, "MessageFont38.bffnt"); A.dev = ui_menu_font(fonts, fn, "DeviceFont80.bffnt"); }
     free(fonts);
     A.ok = A.title && A.msg && A.dev &&

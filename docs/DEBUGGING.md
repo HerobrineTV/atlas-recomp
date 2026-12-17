@@ -36,6 +36,12 @@ The end of every log has the counts that tell whether a run was healthy:
   after it loaded and 0.8 s after each pad action, as `<file>_2.png`, `_3.png`, ... (at most 8); `SMO_SHOT` does not see
   it either. The log says what the guide does (`guide:`).
 
+- The runtime's own pop-ups and boxes (session pop-ups, the joining box, the title-screen hint, the F1 menu, the
+  performance overlay, the key overview, the shader panel, name tags and the version line) are drawn in the game's look
+  from its own textures and fonts (`runtime/smo_hud.c`); `SMO_HUD=0` draws them the plain way.
+  `SMO_HUD_DEMO=toast|join|keys|menu|perf|hint` shows one of them by itself, `SMO_HUD_DEMO=cycle` each in turn
+  (six seconds each), to look at them without a session.
+
 ## Shaders
 
 - Translated stages are cached in `build\cache\vk` (`SMO_VK_CACHE=<folder>` uses another one; an empty folder forces

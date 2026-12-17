@@ -25,6 +25,7 @@
 #include <windows.h>
 #include <psapi.h>
 #include "gfx_options.h"
+#include "smo_hud.h"
 
 int coop_join_screen(char *head, size_t hc, char *l1, size_t c1, char *l2, size_t c2, float *prog);   /* coop_save.c */
 
@@ -463,6 +464,231 @@ static void graph(HDC dc, int x, int y, int w, int h) {
     }
     SelectObject(dc, old); DeleteObject(line16);
 }
+/* ---------------------------------------------------------------- the pictures in the game's look (smo_hud.c) */
+void dbg_toast(const char *heading, const char *title, const char *text);
+void dbg_hint(const char *text);
+/* SMO_HUD_DEMO=toast|join|keys|menu|perf|hint (test aid): shows that picture by itself, to look at it */
+static const char *hud_demo(void) {      /* "cycle": each of them in turn, six seconds each */
+    static const char *d; static int read;
+    if (!read) { read = 1; d = getenv("SMO_HUD_DEMO"); }
+    static const char *const all[6] = {"toast", "join", "keys", "menu", "perf", "hint"};
+    if (d && !_stricmp(d, "cycle")) return all[(GetTickCount64() / 6000) % 6];
+    return d;
+}
+static int demo_is(const char *w) { const char *d = hud_demo(); return d && !_stricmp(d, w); }
+#define C_WHITE 0xfffcf4ffu
+#define C_DIM   0xd2d2dcffu
+#define C_GOLD  0xffd24affu
+#define C_DARK  0x4d4241ffu
+#define C_PANEL 0x0c0c16dcu
+static uint32_t fps_colour(double f) { return f >= 57 ? 0x78e6a0ffu : f >= 45 ? 0xf6b93bffu : 0xf05a64ffu; }
+static void hud_graph(float x, float y, float w, float h, float k) {
+    hud_panel(x, y, w, h, 6 * k, 0xffffff18u, 0);
+    float y16 = y + h - (float)(16.67 / 50.0) * h, y33 = y + h - (float)(33.3 / 50.0) * h;
+    hud_rect(x + 4 * k, y16, w - 8 * k, 1, 0xffffff30u); hud_rect(x + 4 * k, y33, w - 8 * k, 1, 0xffffff20u);
+    int n = g_hcount < 120 ? g_hcount : 120;
+    float bw = (w - 8 * k) / 120.0f;
+    for (int i = 0; i < n; i++) {
+        double v = g_hist[(g_hpos - n + i + NHIST) % NHIST];
+        float bh = (float)(v / 50.0) * (h - 6 * k); if (bh > h - 6 * k) bh = h - 6 * k; if (bh < 1) bh = 1;
+        hud_rect(x + 4 * k + (float)(120 - n + i) * bw, y + h - 3 * k - bh, bw > 1.5f ? bw - 0.5f : bw, bh, v < 18.0 ? 0x78e6a0ffu : v < 34.0 ? 0xf6b93bffu : 0xf05a64ffu);
+    }
+}
+/* the FPS line and the numbers under it (overlay "Detailed" and the top of the F1 menu); returns the height used */
+static float hud_stats(float x, float y, float w, float k, const DbgInfo *in, int compact) {
+    float cy = y;
+    double f = g_shown_fps > 1 ? g_shown_fps : g_fps;
+    float fw = hud_text(x, cy, 30 * k, g_shown_fps > 1 ? 0x78e6a0ffu : fps_colour(g_fps), HUD_TITLE | HUD_SHADOW, "%.0f FPS", f);
+    if (g_shown_fps > 1) hud_text(x + fw + 14 * k, cy + 9 * k, 19 * k, C_WHITE, HUD_SHADOW, "game %.0f fps   %.2f ms   1%% low %.0f", g_fps, g_avg, g_low1);
+    else hud_text(x + fw + 14 * k, cy + 9 * k, 19 * k, C_WHITE, HUD_SHADOW, "%.2f ms   worst %.1f   1%% low %.0f", g_avg, g_worst, g_low1);
+    cy += 40 * k;
+    if (compact) return cy - y;                          /* a low window: the F1 menu without the graph and the numbers */
+    hud_graph(x, cy, w, 56 * k, k); cy += 66 * k;
+    PROCESS_MEMORY_COUNTERS_EX pm; memset(&pm, 0, sizeof pm); pm.cb = sizeof pm;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm);
+    float lh = 26 * k, px = 18 * k;
+    hud_text(x, cy, px, C_DIM, HUD_SHADOW, "Draws %lld   Shader jobs %lld", in->draws, in->jobs); cy += lh;
+    hud_text(x, cy, px, C_DIM, HUD_SHADOW, "RAM %llu MB   VRAM %lld MB", (unsigned long long)(pm.WorkingSetSize >> 20), in->vk_mem_mb); cy += lh;
+    {   int interp = gfx_options()->interp, mult = gfx_options()->interp_mult;
+        if (interp) { hud_text(x, cy, px, C_DIM, HUD_SHADOW, "Frame generation %s%s", mult ? "x" : "display", mult ? (const char *[]){"", "", "2", "3", "4", "5", "6"}[mult < 7 ? mult : 2] : ""); cy += lh; } }
+    hud_text(x, cy, px, C_DIM, HUD_SHADOW, "%dx%d   scale %d%%   vsync %s", in->width, in->height, (int)(gfx_options()->scale * 100 + .5f), (gfx_options()->present & 3) == 1 ? "on" : (gfx_options()->present & 3) == 2 ? "off" : (gfx_options()->present & 3) == 3 ? "mailbox" : "clock");
+    cy += lh;
+    return cy - y;
+}
+static int stats_lines(void) { return 3 + (gfx_options()->interp ? 1 : 0); }
+static void key_cap(float x, float y, float h, float k, const char *name) {    /* a key's name on a small white key */
+    float px = 17 * k, tw = hud_text_width(name, px, 0), w = tw + 16 * k;
+    if (w < h * 1.4f) w = h * 1.4f;
+    hud_panel(x, y, w, h, 6 * k, 0xf8f6f0ffu, 0);
+    hud_rect(x + 3 * k, y + h - 3 * k, w - 6 * k, 2 * k, 0x00000018u);
+    hud_text(x + w * 0.5f, y + (h - px * 1.2f) * 0.5f, px, 0x2a2a30ffu, HUD_CENTRE, "%s", name);
+}
+/* the picture for dbg_render in the game's look; -1 = the game's pieces are not there (the plain picture then) */
+static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, const DbgInfo *in, int *w, int *h, int *x, int *y,
+                       int open, int mode, int keys, int join, int pop, int hint, const char *jh, const char *j1, const char *j2, float jp,
+                       const char **modl, int nmod) {
+    if (!hud_ready()) return -1;
+    float k = (float)(win_h / 1080.0); if (k < 0.7f) k = 0.7f; if (k > 2.0f) k = 2.0f;
+    int compact = 0;
+    {   /* the tall boxes made smaller where the window is low (their heights at k = 1, the margins with them) */
+        float u = 0;
+        if (keys && !pop && !join) u = 22 + 46 + 13 * 34 + 12 + 34 + 2 * 34 + 30 + (nmod ? 12 + 34 + (float)((nmod + 1) / 2) * 34 : 0) + 22 + 28 + 28;
+        else if (open) { int groups = 0; for (int e = 0; e < E_COUNT; e++) if (k_group[e]) groups++;
+            u = 22 + 50 + 40 + 66 + 26 * (float)stats_lines() + 6 + (float)groups * 40 + (float)E_COUNT * 36 + (g_note[0] ? 32 : 0) + 40 + 22 + 28 + 28;
+            if (u * k > (float)maxh) {                   /* too high: first without the graph and with closer rows (the letters stay as large) */
+                compact = 1;
+                u = 22 + 50 + 40 + 6 + (float)groups * 34 + (float)E_COUNT * 30 + (g_note[0] ? 32 : 0) + 40 + 22 + 28 + 28;
+            } }
+        if (u > 0 && u * k > (float)maxh) k = (float)maxh / u;
+    }
+    float S = 14 * k, m = 14 * k, pad = 22 * k;
+    float pw = 0, ph = 0;
+    if (pop) {
+        const char *hd = g_pop[0].h[0] ? g_pop[0].h : "ACHIEVEMENT UNLOCKED";
+        int desc = g_pop[0].d[0] != 0;
+        float hh = (desc ? 118 : 92) * k, cs = hh * 1.3f, tx0 = S + cs * 0.92f;
+        if (!hud_begin(8, 8)) return -1;
+        float tw = hud_text_width(g_pop[0].t, 30 * k, HUD_TITLE), t2 = hud_text_width(hd, 19 * k, HUD_TITLE), t3 = desc ? hud_text_width(g_pop[0].d, 21 * k, 0) : 0;
+        if (t2 > tw) tw = t2; if (t3 > tw) tw = t3;
+        if (tw < 300 * k) tw = 300 * k;
+        float px0 = S + cs * 0.42f;
+        pw = tx0 + tw + hh * 0.5f + S; ph = cs + 2 * S;
+        if (pw > maxw) pw = (float)maxw; if (ph > maxh) ph = (float)maxh;
+        if (!hud_begin((int)pw, (int)ph)) return -1;
+        float py = S + (cs - hh) * 0.5f;
+        hud_pill(px0 + 2 * k, py + 4 * k, pw - S - px0, hh, 0x00000040u);      /* a soft shadow */
+        hud_pill(px0, py, pw - S - px0, hh, 0x0c0c18c8u);
+        hud_cappy(S, S, cs);
+        float cy = py + (hh - (desc ? 88 : 62) * k) * 0.5f;
+        hud_text(tx0, cy, 19 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "%s", hd); cy += 25 * k;
+        hud_text(tx0, cy, 30 * k, C_WHITE, HUD_TITLE | HUD_SHADOW, "%s", g_pop[0].t); cy += 37 * k;
+        if (desc) hud_text(tx0, cy, 21 * k, C_DIM, HUD_SHADOW, "%s", g_pop[0].d);
+        *x = (int)((win_w - pw) / 2); *y = (int)(m * 2 - S);
+    } else if (join) {
+        float ww = 700 * k, wh = 230 * k;
+        pw = ww + 2 * S; ph = wh + 2 * S;
+        if (pw > maxw) pw = (float)maxw; if (ph > maxh) ph = (float)maxh;
+        if (!hud_begin((int)pw, (int)ph)) return -1;
+        hud_panel(S, S, ww, wh, 22 * k, 0xffffffffu, 1);
+        float tx = S + 40 * k, cy = S + 30 * k, bw = ww - 80 * k, bh = 20 * k;
+        hud_text(tx, cy, 34 * k, 0x1e1e23ffu, HUD_TITLE, "%s", jh); cy += 52 * k;
+        hud_text(tx, cy, 23 * k, 0x3c3c44ffu, 0, "%s", j1); cy += 44 * k;
+        hud_pill(tx, cy, bw, bh, 0xdcdad4ffu);
+        if (jp >= 0) { float f = jp > 1 ? 1 : jp; if (f * bw > bh) hud_pill(tx, cy, f * bw, bh, 0xf2be1effu); else if (f > 0) hud_pill(tx, cy, bh, bh, 0xf2be1effu); }
+        else {                                            /* no progress known: a piece running to and fro */
+            float t = (float)(GetTickCount64() % 1600) / 1600.0f, u = t < 0.5f ? t * 2 : 2 - t * 2, sw = bw * 0.25f;
+            hud_pill(tx + (bw - sw) * u, cy, sw, bh, 0xf2be1effu);
+        }
+        hud_save_icon(S + ww - 50 * k, S + 46 * k, 40 * k, -(float)(GetTickCount64() % 1000) * 0.36f, 0xf2be1effu);
+        cy += bh + 20 * k;
+        hud_text(tx, cy, 19 * k, 0x6e6e78ffu, 0, "%s", j2);
+        *x = (int)((win_w - pw) / 2); *y = (int)(win_h * 2 / 3 - ph / 2);
+    } else if (hint) {
+        float px = 22 * k, hh = 50 * k;
+        if (!hud_begin(8, 8)) return -1;
+        float tw = hud_text_width(g_hint, px, HUD_TITLE);
+        pw = tw + hh + 2 * S; ph = hh + 2 * S;
+        if (pw > maxw) pw = (float)maxw;
+        if (!hud_begin((int)pw, (int)ph)) return -1;
+        hud_pill(S, S, pw - 2 * S, hh, 0x0c0c18b4u);
+        hud_text(S + hh * 0.5f, S + (hh - px * 1.25f) * 0.5f, px, C_WHITE, HUD_TITLE | HUD_SHADOW, "%s", g_hint);
+        *x = (g_corner & 1) ? (int)(win_w - pw - m + S) : (int)(m - S); *y = (g_corner & 2) ? (int)(win_h - ph - m + S) : (int)(m - S);
+    } else if (keys) {
+        float ww = 700 * k, lh = 34 * k, colw = (ww - 2 * pad) / 2;
+        float wh = pad + 46 * k + 13 * lh + 12 * k + 34 * k + 2 * lh + 30 * k + (nmod ? 12 * k + 34 * k + (float)((nmod + 1) / 2) * lh : 0) + pad;
+        pw = ww + 2 * S; ph = wh + 2 * S;
+        if (pw > maxw) pw = (float)maxw; if (ph > maxh) ph = (float)maxh;
+        if (!hud_begin((int)pw, (int)ph)) return -1;
+        hud_panel(S, S, ww, wh, 22 * k, C_PANEL, 1);
+        float x0 = S + pad, cy = S + pad;
+        hud_text(x0, cy, 32 * k, C_WHITE, HUD_TITLE | HUD_SHADOW, "Keys");
+        { char hn[32]; vk_name(nnpad_hotkey_vk(2), hn, sizeof hn); hud_text(S + ww - pad, cy + 10 * k, 18 * k, C_DIM, HUD_RIGHT | HUD_SHADOW, "%s closes", hn); }
+        cy += 40 * k; hud_rect(x0, cy, ww - 2 * pad, 2 * k, 0xd8b43cc0u); cy += 6 * k;
+        for (int i = 0; i < 26; i++) {
+            char kn[40]; vk_name(nnpad_kb_vk(i), kn, sizeof kn);
+            float cx = x0 + (float)(i / 13) * colw, ry = cy + (float)(i % 13) * lh;
+            hud_text(cx, ry + 6 * k, 19 * k, C_WHITE, HUD_SHADOW, "%s", k_key_label[i]);
+            key_cap(cx + colw * 0.6f, ry + 3 * k, lh - 7 * k, k, kn);
+        }
+        cy += 13 * lh + 12 * k;
+        hud_text(x0, cy, 22 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "Shortcuts"); cy += 34 * k;
+        {   static const char *const hl[4] = {"amiibo menu", "Debug menu", "This overview", "Console"};
+            for (int i = 0; i < 4; i++) { char kn[40]; vk_name(nnpad_hotkey_vk(i), kn, sizeof kn); float cx = x0 + (float)(i / 2) * colw, ry = cy + (float)(i % 2) * lh;
+                hud_text(cx, ry + 6 * k, 19 * k, C_WHITE, HUD_SHADOW, "%s", hl[i]); key_cap(cx + colw * 0.6f, ry + 3 * k, lh - 7 * k, k, kn); }
+            cy += 2 * lh; }
+        hud_text(x0, cy + 4 * k, 18 * k, C_DIM, HUD_SHADOW, "F11 fullscreen   F12 screenshot   Alt frees the mouse"); cy += 30 * k;
+        if (nmod) {
+            cy += 12 * k; hud_text(x0, cy, 22 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "Mod buttons"); hud_text(S + ww - pad, cy + 4 * k, 17 * k, C_DIM, HUD_RIGHT | HUD_SHADOW, "keybinds.ini, launcher: Controls"); cy += 34 * k;
+            for (int i = 0; i < nmod; i++) hud_text(x0 + (float)(i & 1) * colw, cy + (float)(i / 2) * lh + 6 * k, 19 * k, C_WHITE, HUD_SHADOW, "%s", modl[i]);
+        }
+        *x = (int)((win_w - pw) / 2); *y = (int)((win_h - ph) / 2);
+    } else if (!open && mode == 1) {
+        if (!hud_begin(8, 8)) return -1;
+        double f = g_shown_fps > 1 ? g_shown_fps : g_fps;
+        char a[32], b[32]; snprintf(a, sizeof a, "%.0f FPS", f);
+        if (g_shown_fps > 1) snprintf(b, sizeof b, "game %.0f", g_fps); else snprintf(b, sizeof b, "%.2f ms", g_avg);
+        float aw = hud_text_width(a, 28 * k, HUD_TITLE), bw = hud_text_width(b, 18 * k, 0), hh = 50 * k;
+        pw = aw + bw + 14 * k + hh + 2 * S; ph = hh + 2 * S;
+        if (!hud_begin((int)pw, (int)ph)) return -1;
+        hud_pill(S, S, pw - 2 * S, hh, 0x0c0c18b4u);
+        hud_text(S + hh * 0.5f, S + 9 * k, 28 * k, g_shown_fps > 1 ? 0x78e6a0ffu : fps_colour(g_fps), HUD_TITLE | HUD_SHADOW, "%s", a);
+        hud_text(S + hh * 0.5f + aw + 14 * k, S + 17 * k, 18 * k, C_DIM, HUD_SHADOW, "%s", b);
+        *x = (g_corner & 1) ? (int)(win_w - pw - m + S) : (int)(m - S); *y = (g_corner & 2) ? (int)(win_h - ph - m + S) : (int)(m - S);
+    } else {
+        int groups = 0; for (int e = 0; e < E_COUNT; e++) if (k_group[e]) groups++;
+        float ww = 520 * k, lh = (compact ? 30 : 36) * k, gh = (compact ? 34 : 40) * k;
+        float wh = pad + (open ? 50 * k : 0) + 40 * k + (compact ? 0 : 66 * k + 26 * k * (float)stats_lines()) + 6 * k;
+        if (open) wh += (float)groups * gh + (float)E_COUNT * lh + (g_note[0] ? 32 * k : 0) + 40 * k;
+        wh += pad;
+        pw = ww + 2 * S; ph = wh + 2 * S;
+        if (pw > maxw) pw = (float)maxw; if (ph > maxh) ph = (float)maxh;
+        if (!hud_begin((int)pw, (int)ph)) return -1;
+        hud_panel(S, S, ww, wh, 22 * k, C_PANEL, 1);
+        float x0 = S + pad, cy = S + pad, iw = ww - 2 * pad;
+        if (open) {
+            hud_text(x0, cy, 32 * k, C_WHITE, HUD_TITLE | HUD_SHADOW, "Debug menu");
+            hud_text(S + ww - pad, cy + 10 * k, 18 * k, C_DIM, HUD_RIGHT | HUD_SHADOW, "Esc close");
+            cy += 42 * k; hud_rect(x0, cy, iw, 2 * k, 0xd8b43cc0u); cy += 8 * k;
+        }
+        cy += hud_stats(x0, cy, iw, k, in, compact) + 6 * k;
+        if (open) {
+            float ox = (float)m - S, oy = (float)m - S;            /* where the picture goes: the rows' mouse rectangles */
+            lock();
+            for (int e = 0; e < E_COUNT; e++) {
+                if (k_group[e]) { cy += gh - 32 * k; hud_text(x0, cy, 20 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "%s", k_group[e]); cy += 32 * k; }
+                float rx = x0 - 8 * k, rw = iw + 16 * k, rh = lh - 4 * k;
+                char v[64]; value_text(e, v, sizeof v);
+                if (e == g_sel) {
+                    hud_bar(rx, cy, rw, rh, 10 * k);
+                    hud_cursor(rx + 4 * k, cy - 3 * k, 36 * k);
+                    hud_text(x0 + 38 * k, cy + (lh - 4 * k - 22 * k) * 0.5f, 20 * k, C_DARK, 0, "%s", k_label[e]);
+                    if (v[0]) {
+                        float vx = x0 + iw - 26 * k;
+                        float vw = hud_text(vx, cy + (lh - 4 * k - 22 * k) * 0.5f, 20 * k, C_DARK, HUD_RIGHT, "%s", v);
+                        if (e < E_FULL) { hud_arrow(vx - vw - 14 * k, cy + rh * 0.5f, 18 * k, 1, C_DARK); hud_arrow(x0 + iw - 8 * k, cy + rh * 0.5f, 18 * k, 0, C_DARK); }
+                    }
+                } else {
+                    hud_text(x0 + 8 * k, cy + (lh - 4 * k - 22 * k) * 0.5f, 20 * k, C_WHITE, HUD_SHADOW, "%s", k_label[e]);
+                    if (v[0]) hud_text(x0 + iw - 26 * k, cy + (lh - 4 * k - 22 * k) * 0.5f, 20 * k, 0xffe58cffu, HUD_RIGHT | HUD_SHADOW, "%s", v);
+                }
+                g_item_rc[e].left = (LONG)(ox + rx); g_item_rc[e].top = (LONG)(oy + cy); g_item_rc[e].right = (LONG)(ox + rx + rw); g_item_rc[e].bottom = (LONG)(oy + cy + lh);
+                cy += lh;
+            }
+            g_panel_rc.left = (LONG)(ox + S); g_panel_rc.top = (LONG)(oy + S); g_panel_rc.right = (LONG)(ox + S + ww); g_panel_rc.bottom = (LONG)(oy + S + wh);
+            unlock();
+            if (g_note[0]) { cy += 6 * k; hud_text(x0, cy, 19 * k, C_GOLD, HUD_SHADOW, "%s", g_note); cy += 26 * k; }
+            cy += 10 * k;
+            hud_text(x0, cy, 17 * k, C_DIM, HUD_SHADOW, "Up/Down select   Left/Right change   Enter run");
+            *x = (int)ox; *y = (int)oy;
+        } else {
+            *x = (g_corner & 1) ? (int)(win_w - pw - m + S) : (int)(m - S); *y = (g_corner & 2) ? (int)(win_h - ph - m + S) : (int)(m - S);
+        }
+    }
+    hud_end(bgra, (int)pw);
+    *w = (int)pw; *h = (int)ph;
+    if (*x < 0) *x = 0; if (*y < 0) *y = 0;
+    return 1;
+}
 /* Makes the picture into bgra (at most maxw x maxh); *w / *h get its size, *x / *y where it goes in the window (client
  * pixels). Returns 0 when nothing is to be shown. */
 int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, const DbgInfo *in, int *w, int *h, int *x, int *y) {
@@ -471,11 +697,22 @@ int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, co
     char jh[96], j1[160], j2[160]; float jp = -1;
     int join = !open && !keys && coop_join_screen(jh, sizeof jh, j1, sizeof j1, j2, sizeof j2, &jp);   /* the joining screen */
     int pop = !open && !keys && !join && g_pop_until && g_npop;          /* an achievement pop-up: instead of the overlay for five seconds */
+    if (demo_is("menu")) open = 1;
+    if (demo_is("keys")) keys = 1;
+    if (demo_is("perf")) mode = 2;
+    if (hud_demo()) dbg_hint(demo_is("hint") ? "ONLINE GAMES   F4 / X" : NULL);
+    if (demo_is("join")) {
+        join = 1; float t = (float)(GetTickCount64() % 9000) / 9000.0f;
+        snprintf(jh, sizeof jh, "Joining Player 1's game"); snprintf(j1, sizeof j1, t < 0.3f ? "Connecting ..." : "Receiving the host's save");
+        snprintf(j2, sizeof j2, "File 1   %d of 2098 KB", (int)(t * 2098)); jp = t < 0.3f ? -1.0f : (t - 0.3f) / 0.7f;
+    }
     int hint = !open && !keys && !pop && !join && !mode && g_hint[0];
     if (pop || join) mode = 0;
     if (!open && !mode && !keys && !pop && !hint && !join) return 0;
     const char *modl[24]; int nmod = keys ? exefs_keybind_lines(modl, 24) : 0;
     if (g_note_until && GetTickCount64() > g_note_until) { g_note_until = 0; g_note[0] = 0; }
+    {   int r = hud_picture(bgra, maxw, maxh, win_w, win_h, in, w, h, x, y, open, mode, keys, join, pop, hint, jh, j1, j2, jp, modl, nmod);
+        if (r >= 0) { InterlockedExchange(&g_dirty, 0); return r; } }
     double k = win_h / 1080.0; if (k < 0.7) k = 0.7; if (k > 2.0) k = 2.0;
     int fs = (int)(17 * k), lh = (int)(23 * k), pad = (int)(12 * k);
     int pw, ph;
@@ -637,6 +874,7 @@ static void tag_mask(HDC dc, const WCHAR *wt, int n, int x, int y, int pw, int p
     for (int i = 0; i < pw * ph; i++) out[i] = bits[i * 4 + 1];             /* grey: any channel */
 }
 int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int win_h, int *w, int *h, int px) {   /* px: letter height at 1080 lines */
+    if (hud_tag(utf8, bgra, maxw, maxh, win_h, w, h, px)) return 1;     /* the game's own title letters (smo_hud.c) */
     double k = win_h / 1080.0; if (k < 0.6) k = 0.6; if (k > 2.5) k = 2.5;
     int fs = (int)(px * k), rim = (int)(3 * k) > 1 ? (int)(3 * k) : 2, pad = rim + (int)(4 * k);
     WCHAR wt[64];
@@ -721,16 +959,20 @@ const char *title_version_line(void) {
 /* the joining screen changes on its own (its progress, its running dot): drawn again every tenth of a second */
 static int join_shown(void) {
     char a[96], b[160], c[160]; float p;
-    return !g_open && !g_keys && coop_join_screen(a, sizeof a, b, sizeof b, c, sizeof c, &p);
+    return !g_open && !g_keys && (demo_is("join") || coop_join_screen(a, sizeof a, b, sizeof b, c, sizeof c, &p));
 }
 int dbg_dirty(void) {
     static ULONGLONG last;
     if (g_dirty) return 1;
     ULONGLONG now = GetTickCount64();
-    if (now - last >= 100 && join_shown()) { last = now; return 1; }
+    if (now - last >= 100 && (join_shown() || hud_demo())) { last = now; return 1; }
     return 0;
 }
-int dbg_visible(void) { settings_init(); popup_poll(); return g_open || g_overlay || g_keys || (g_pop_until && g_npop) || g_hint[0] || join_shown(); }
+int dbg_visible(void) {
+    settings_init(); popup_poll();
+    if (demo_is("toast") && !g_npop) dbg_toast("ONLINE", "Player 2 joined your game", "2 players are playing now");
+    if (hud_demo()) return 1;
+    return g_open || g_overlay || g_keys || (g_pop_until && g_npop) || g_hint[0] || join_shown(); }
 /* coop.c / smo_online.c: a pop-up of the session (someone joined, left, ...): five seconds, as an achievement's */
 void dbg_toast(const char *heading, const char *title, const char *text) {
     lock();

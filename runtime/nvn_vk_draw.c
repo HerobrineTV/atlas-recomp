@@ -14,6 +14,7 @@
 #include <emmintrin.h>
 #include "tex_decode.h"
 #include "smo_ui.h"                                    /* UiMenuJob: the amiibo menu's pictures (vk_menu) */
+#include "smo_hud.h"                                   /* the runtime's boxes in the game's look (panel_render) */
 static int have_targets_live(void);
 
 #define VKD(X) X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) X(vkMapMemory) \
@@ -3410,7 +3411,7 @@ static struct { VkImage img; VMem mem; int made, on; float frac; int thick; void
 /* The held loading screen's panel: a title, "done / total" and the time left drawn with GDI (Segoe UI) into a picture,
  * uploaded and blitted over the bottom of the held frame. Only drawn by present_progress, whose present waits for all
  * earlier GPU work first (vk_present2: cmd_wait_all), so the upload buffer is never still being read. */
-static struct { VkImage img; VMem mem; VkBuffer buf; VMem bmem; int w, h, fresh; } g_ptx;
+static struct { VkImage img; VMem mem; VkImageView view; VkBuffer buf; VMem bmem; int w, h, fresh; } g_ptx;
 /* the panel's language: SMO_UI_LANG (the launcher passes its own language), else the Windows display language */
 static int panel_german(void) {
     static int de = -1;
@@ -3420,7 +3421,27 @@ static int panel_german(void) {
     }
     return de;
 }
+/* the panel in the game's look (smo_hud.c): a dark rounded box, the game's letters, a gold bar; 0 = not there */
+static int panel_render_hud(uint8_t *bgra, int w, int h) {
+    if (!hud_begin(w, h)) return 0;
+    int de = panel_german();
+    float fh = (float)h, pad = fh * 0.2f, barh = fh * 0.16f, th = fh * 0.34f;
+    hud_panel(0, 0, (float)w, fh, fh * 0.28f, 0x0c0c16e6u, 0);
+    hud_text(pad * 1.6f, pad * 0.75f, th, 0xfffcf4ffu, HUD_TITLE | HUD_SHADOW, "%s", de ? "Shader werden vorbereitet" : "Preparing shaders");
+    char eta[64];
+    if (g_ovl.eta < 0) snprintf(eta, sizeof eta, "%s", de ? "Restzeit wird gesch\xc3\xa4tzt" : "estimating time left");
+    else if (g_ovl.eta < 5.0) snprintf(eta, sizeof eta, "%s", de ? "gleich fertig" : "almost done");
+    else if (g_ovl.eta < 90.0) snprintf(eta, sizeof eta, de ? "noch etwa %d s" : "about %d s left", ((int)g_ovl.eta + 4) / 5 * 5);
+    else snprintf(eta, sizeof eta, de ? "noch etwa %d Min." : "about %d min left", (int)(g_ovl.eta / 60.0 + 0.5));
+    hud_text((float)w - pad * 1.6f, pad * 0.75f + th * 0.12f, th * 0.8f, 0xd2d2dcffu, HUD_RIGHT | HUD_SHADOW, "%lld / %lld      %s", g_ovl.done, g_ovl.total, eta);
+    float f = g_ovl.frac < 0 ? 0 : g_ovl.frac > 1 ? 1 : g_ovl.frac, bx = pad * 1.6f, bw = (float)w - pad * 3.2f, by = fh - pad * 0.8f - barh;
+    hud_pill(bx, by, bw, barh, 0xffffff2cu);
+    if (f * bw >= barh) hud_pill(bx, by, f * bw, barh, 0xf2be1effu); else if (f > 0) hud_pill(bx, by, barh, barh, 0xf2be1effu);
+    hud_end(bgra, w);
+    return 1;
+}
 static int panel_render(uint8_t *bgra, int w, int h) {
+    if (panel_render_hud(bgra, w, h)) return 1;
     BITMAPINFO bi; void *bits = NULL;
     memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
@@ -3464,7 +3485,9 @@ static int panel_render(uint8_t *bgra, int w, int h) {
 typedef struct { long long draws, jobs, vk_mem_mb; int width, height; } DbgInfo;
 int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, const DbgInfo *in, int *w, int *h, int *x, int *y);
 void dbg_frame_tick(void);
-static struct { VkImage img[2]; VMem mem[2]; int fresh[2]; VkBuffer buf[NSLOT]; VMem bmem[NSLOT]; } g_dbg;
+/* the name tags' blending pipeline (tag_pipeline), also used for the debug picture (dbg_blit) */
+static struct { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout dsl; VkSampler smp; int failed; VkImage sw[8]; VkImageView swv[8]; } g_tp;
+static struct { VkImage img[2]; VMem mem[2]; VkImageView view[2]; int fresh[2]; VkBuffer buf[NSLOT]; VMem bmem[NSLOT]; } g_dbg;
 #define DBG_MAXW 1100
 #define DBG_MAXH 1200
 static LONG64 g_dbg_draws;
@@ -3491,36 +3514,84 @@ static void dbg_prepare(void) {
         VkMemoryRequirements rq;
         ci.imageType = VK_IMAGE_TYPE_2D; ci.format = VK_FORMAT_B8G8R8A8_UNORM; ci.extent.width = DBG_MAXW; ci.extent.height = DBG_MAXH; ci.extent.depth = 1;
         ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT; ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT; ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         VKC(vkCreateImage(V.device, &ci, NULL, &g_dbg.img[n]));
         vkGetImageMemoryRequirements(V.device, g_dbg.img[n], &rq);
         g_dbg.mem[n] = vmem_alloc(rq, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
         VKC(vkBindImageMemory(V.device, g_dbg.img[n], g_dbg.mem[n].mem, g_dbg.mem[n].off));
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = g_dbg.img[n]; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_B8G8R8A8_UNORM;
+        vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
+        VKC(vkCreateImageView(V.device, &vi, NULL, &g_dbg.view[n]));
         g_dbg.fresh[n] = 1;
     }
     VkBufferImageCopy c;
     memset(&c, 0, sizeof c);
     c.bufferRowLength = (uint32_t)w; c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1;
     c.imageExtent.width = (uint32_t)w; c.imageExtent.height = (uint32_t)h; c.imageExtent.depth = 1;
-    image_barrier(g_dbg.img[n], VK_IMAGE_ASPECT_COLOR_BIT, g_dbg.fresh[n] ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    /* GENERAL between uploads: blitted (no blending) or sampled (blended over the frame: dbg_blit) */
+    image_barrier(g_dbg.img[n], VK_IMAGE_ASPECT_COLOR_BIT, g_dbg.fresh[n] ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     vkCmdCopyBufferToImage(R.cmd, g_dbg.buf[R.cur], g_dbg.img[n], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-    image_barrier(g_dbg.img[n], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    image_barrier(g_dbg.img[n], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    tag_pipeline();                                      /* made here, on the render thread; the presenter thread only uses it */
     g_dbg.fresh[n] = 0;
     g_dbg_w = w; g_dbg_h = h; g_dbg_x = x; g_dbg_y = y; g_dbg_W = W; g_dbg_H = H;
     InterlockedExchange(&g_dbg_pub, n);
 }
-/* any thread: the published picture blitted into dst (TRANSFER_DST layout) by cb */
-static void dbg_blit(VkCommandBuffer cb, VkImage dst) {
+/* any thread: the published picture over swapchain image `index` (TRANSFER_DST layout) by cb: blended with the name tags'
+ * pipeline (the pictures have alpha: rounded boxes, shadows), blitted where that pipeline is not there */
+static int tag_pipeline(void);
+static VkImageView tag_swap_view(uint32_t index);
+static void swap_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.image = img;
+    b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.subresourceRange.levelCount = 1; b.subresourceRange.layerCount = 1;
+    b.srcAccessMask = layout_access(from); b.dstAccessMask = layout_access(to); b.oldLayout = from; b.newLayout = to;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+}
+/* view (GENERAL layout, premultiplied alpha; w x h used of an image tw x th) blended at (x, y) over swapchain image `index`
+ * (TRANSFER_DST before and after); 0 = the blending pipeline is not there */
+static int blend_pic(VkCommandBuffer cb, uint32_t index, VkImageView view, int x, int y, int w, int h, int tw, int th) {
+    VkImageView sv = g_tp.pipe && view ? tag_swap_view(index) : NULL;
+    if (!sv) return 0;
+    VkImage dst = V.images[index];
+    int W = (int)V.extent.width, H = (int)V.extent.height;
+    swap_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = sv; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea.extent = V.extent; ri.layerCount = 1; ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(cb, &ri);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_tp.pipe);
+    VkViewport vw = {0, 0, (float)W, (float)H, 0, 1};
+    VkRect2D sc = {{0, 0}, V.extent};
+    vkCmdSetViewport(cb, 0, 1, &vw);
+    vkCmdSetScissor(cb, 0, 1, &sc);
+    float x0 = (float)x, y0 = (float)y;
+    float pc[8] = {x0 / W * 2 - 1, y0 / H * 2 - 1, (x0 + w) / W * 2 - 1, (y0 + h) / H * 2 - 1, (float)w / tw, (float)h / th, 0, 0};
+    VkDescriptorImageInfo ii = {g_tp.smp, view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    wr.dstBinding = 0; wr.descriptorCount = 1; wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &ii;
+    vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_tp.layout, 0, 1, &wr);
+    vkCmdPushConstants(cb, g_tp.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
+    vkCmdDraw(cb, 4, 1, 0, 0);
+    vkCmdEndRendering(cb);
+    swap_barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    return 1;
+}
+static void dbg_blit(VkCommandBuffer cb, uint32_t index) {
     LONG n = g_dbg_pub;
     if (n < 0 || !g_dbg.img[n]) return;
+    VkImage dst = V.images[index];
+    if (blend_pic(cb, index, g_dbg.view[n], g_dbg_x, g_dbg_y, g_dbg_w, g_dbg_h, DBG_MAXW, DBG_MAXH)) return;
     VkImageBlit b;
     memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
     b.srcOffsets[1].x = g_dbg_w; b.srcOffsets[1].y = g_dbg_h; b.srcOffsets[1].z = 1;
     b.dstOffsets[0].x = g_dbg_x; b.dstOffsets[0].y = g_dbg_y; b.dstOffsets[1].x = g_dbg_x + g_dbg_w; b.dstOffsets[1].y = g_dbg_y + g_dbg_h; b.dstOffsets[1].z = 1;
-    vkCmdBlitImage(cb, g_dbg.img[n], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    vkCmdBlitImage(cb, g_dbg.img[n], VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
 }
-static void dbg_draw(uint32_t index) { dbg_prepare(); dbg_blit(R.cmd, V.images[index]); }
+static void dbg_draw(uint32_t index) { dbg_prepare(); dbg_blit(R.cmd, index); }
 /* PC port, multiplayer: the other players' names above their heads. coop_player.c says where, debug_menu.c draws the
  * letters (white, with a dark rim) into a picture with alpha; here they are drawn into the swapchain image with blending,
  * nothing around them. Needs smo_glslang.dll (the two small stages below) and push descriptors. */
@@ -3532,7 +3603,6 @@ const char *title_version_line(void);                          /* debug_menu.c: 
 #define TAG_MAXH 128
 typedef struct { VkImage img; VMem mem; VkImageView view; VkBuffer buf; VMem bmem; char name[32]; int w, h, H, ok, px; } TagPic;
 static TagPic g_tag[NTAG];
-static struct { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout dsl; VkSampler smp; int failed; VkImage sw[8]; VkImageView swv[8]; } g_tp;
 static const char k_tag_vs[] =
     "#version 450\n"
     "layout(push_constant) uniform P { vec4 rect; vec4 uv; } pc;\n"
@@ -3567,6 +3637,7 @@ static VkShaderModule tag_module(int stage, const char *src) {
     g_spirv_free(words);
     return mod;
 }
+static VkImageView tag_swap_view_locked(uint32_t index);
 static int tag_pipeline(void) {
     if (g_tp.pipe) return 1;
     if (g_tp.failed || !D.has_push) return 0;
@@ -3626,6 +3697,13 @@ static int tag_pipeline(void) {
 }
 static VkImageView tag_swap_view(uint32_t index) {      /* a view of the swapchain image (made again for a new swapchain) */
     if (index >= 8) return NULL;
+    static SRWLOCK lk = SRWLOCK_INIT;                     /* the render thread and the frame interpolation's presenter */
+    AcquireSRWLockExclusive(&lk);
+    VkImageView r = tag_swap_view_locked(index);
+    ReleaseSRWLockExclusive(&lk);
+    return r;
+}
+static VkImageView tag_swap_view_locked(uint32_t index) {
     if (g_tp.sw[index] != V.images[index] || !g_tp.swv[index]) {
         if (g_tp.swv[index]) vkDestroyImageView(V.device, g_tp.swv[index], NULL);
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -3715,6 +3793,8 @@ static void panel_draw(uint32_t index) {
     int W = (int)V.extent.width, H = (int)V.extent.height, pw = W * 8 / 10, ph = H * 64 / 720;
     if (pw < 64 || ph < 16) return;
     if (g_ptx.img && (g_ptx.w != pw || g_ptx.h != ph)) {
+        if (g_ptx.view) vkDestroyImageView(V.device, g_ptx.view, NULL);
+        g_ptx.view = NULL;
         vkDestroyImage(V.device, g_ptx.img, NULL); vmem_free(g_ptx.mem);
         vkDestroyBuffer(V.device, g_ptx.buf, NULL); vmem_free(g_ptx.bmem);
         g_ptx.img = NULL;
@@ -3724,12 +3804,16 @@ static void panel_draw(uint32_t index) {
         VkMemoryRequirements rq;
         ci.imageType = VK_IMAGE_TYPE_2D; ci.format = VK_FORMAT_B8G8R8A8_UNORM; ci.extent.width = (uint32_t)pw; ci.extent.height = (uint32_t)ph; ci.extent.depth = 1;
         ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT; ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT; ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         VKC(vkCreateImage(V.device, &ci, NULL, &g_ptx.img));
         vkGetImageMemoryRequirements(V.device, g_ptx.img, &rq);
         g_ptx.mem = vmem_alloc(rq, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
         VKC(vkBindImageMemory(V.device, g_ptx.img, g_ptx.mem.mem, g_ptx.mem.off));
         g_ptx.buf = vbuf_new((uint64_t)pw * ph * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g_ptx.bmem);
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = g_ptx.img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_B8G8R8A8_UNORM;
+        vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
+        VKC(vkCreateImageView(V.device, &vi, NULL, &g_ptx.view));
         g_ptx.w = pw; g_ptx.h = ph; g_ptx.fresh = 1;
     }
     if (!panel_render((uint8_t *)g_ptx.bmem.map, pw, ph)) return;
@@ -3749,22 +3833,24 @@ static void panel_draw(uint32_t index) {
     memset(&c, 0, sizeof c);
     c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1;
     c.imageExtent.width = (uint32_t)pw; c.imageExtent.height = (uint32_t)ph; c.imageExtent.depth = 1;
-    image_barrier(g_ptx.img, VK_IMAGE_ASPECT_COLOR_BIT, g_ptx.fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    image_barrier(g_ptx.img, VK_IMAGE_ASPECT_COLOR_BIT, g_ptx.fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     vkCmdCopyBufferToImage(R.cmd, g_ptx.buf, g_ptx.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-    image_barrier(g_ptx.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    image_barrier(g_ptx.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     g_ptx.fresh = 0;
+    tag_pipeline();                                      /* the blending pipeline for panel_blit */
     panel_blit(index);
 }
 /* the panel image as it is (no new text: its upload buffer may still be read by an earlier frame), over this frame */
 static void panel_blit(uint32_t index) {
     int W = (int)V.extent.width, H = (int)V.extent.height, pw = W * 8 / 10, ph = H * 64 / 720;
     if (!g_ptx.img || g_ptx.fresh || g_ptx.w != pw || g_ptx.h != ph) return;
+    if (blend_pic(R.cmd, index, g_ptx.view, (W - pw) / 2, H - ph - H / 40, pw, ph, pw, ph)) return;   /* rounded: blended */
     VkImageBlit b;
     memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
     b.srcOffsets[1].x = pw; b.srcOffsets[1].y = ph; b.srcOffsets[1].z = 1;
     b.dstOffsets[0].x = (W - pw) / 2; b.dstOffsets[0].y = H - ph - H / 40; b.dstOffsets[1].x = b.dstOffsets[0].x + pw; b.dstOffsets[1].y = b.dstOffsets[0].y + ph; b.dstOffsets[1].z = 1;
-    vkCmdBlitImage(R.cmd, g_ptx.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    vkCmdBlitImage(R.cmd, g_ptx.img, VK_IMAGE_LAYOUT_GENERAL, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
 }
 /* SMO port: the amiibo menu's picture (vk_menu): an image of its own, blitted over the whole swapchain image */
 static struct { VkImage img; VMem mem; VkBuffer buf; VMem bmem; VkFormat fmt; int w, h, on; } g_menu;

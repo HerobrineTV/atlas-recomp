@@ -38,7 +38,7 @@ HOST_SOURCES = ['hostrt.c', 'boot.c', 'nnsdk.c', 'libcxx.c', 'os_threads.c', 'nv
                 'nnpl.c', 'nnfontll.c', 'nnmovie.c', 'nnmisc.c', 'nnaudio.c', 'nnmovie_mf.c', 'nniostream.c', 'nncxxrt.c',
                 'nncxxlib.c', 'nnlibc2.c', 'sdklift_rt.c', 'nnsdk2.c', 'nnmii.c', 'nnapplet.c', 'nnalbum.c', 'nnnet.c',
                 'nnfsdir.c', 'nnunwind.c', 'nvn_layout_smo.c', 'nvn_c4.c', 'nvn_c5.c', 'hitch.c', 'gfx_options.c', 'smo_port.c', 'smo_nn.c', 'smo_audio.c', 'smo_nerve.c',
-                'smo_fast.c', 'smo_selftest.c', 'smo_ui.c', 'smo_amiibo.c', 'smo_guide.c', 'gamedll.c', 'modapi.c', 'debug_menu.c', 'exefs.c', 'console.c', 'engine_interp.c', 'coop.c', 'coop_net.c', 'coop_save.c', 'coop_player.c', 'coop_enemy.c', 'coop_world.c', 'discord_rpc.c', 'smo_online.c', 'game_icon.c']
+                'smo_fast.c', 'smo_selftest.c', 'smo_ui.c', 'smo_hud.c', 'smo_amiibo.c', 'smo_guide.c', 'gamedll.c', 'modapi.c', 'debug_menu.c', 'exefs.c', 'console.c', 'engine_interp.c', 'coop.c', 'coop_net.c', 'coop_save.c', 'coop_player.c', 'coop_enemy.c', 'coop_world.c', 'discord_rpc.c', 'smo_online.c', 'game_icon.c']
 GEN_SOURCES = ['sdkdata.c', 'sdklift_gen.c']
 HOST_FLAGS = [os.environ.get('RECOMP_HOST_OPT', '-O2')] + os.environ.get('RECOMP_ARCH', '-march=znver2').split() + ['-w', '-fno-strict-aliasing', '-I', RT, '-I', GEN, '-I', LIFT,
               '-Dfn_table=(*game_fn_table_p)', '-Dfn_table_count=(*game_fn_table_count_p)',

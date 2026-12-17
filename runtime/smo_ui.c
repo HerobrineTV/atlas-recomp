@@ -204,6 +204,7 @@ typedef struct { uint16_t first, last; const int8_t *w; } WidthBlock;   /* w: 3 
 struct UiFont {
     uint8_t *file;                                         /* a copy of the BFFNT (CWDH data points into it) */
     UiImage *sheets;
+    UiImage *mips;                                         /* the sheets at 1/2, 1/4, 1/8 (MIPS per sheet), made on first need */
     int nsheets, cell_w, cell_h, baseline, cols, rows, height, ascent, linefeed;
     int8_t def_w[3];
     CodeMap *map; int nmap;
@@ -286,7 +287,8 @@ bad:
 void ui_font_free(UiFont *f) {
     if (!f) return;
     for (int s = 0; f->sheets && s < f->nsheets; s++) ui_image_free(&f->sheets[s]);
-    free(f->sheets); free(f->map); free(f->wb); free(f->file); free(f);
+    for (int s = 0; f->mips && s < f->nsheets * 3; s++) ui_image_free(&f->mips[s]);
+    free(f->sheets); free(f->mips); free(f->map); free(f->wb); free(f->file); free(f);
 }
 void ui_font_info(const UiFont *f, UiFontInfo *o) {
     o->height = f->height; o->ascent = f->ascent; o->linefeed = f->linefeed;
@@ -393,6 +395,18 @@ UiXf ui_xf_scale(float sx, float sy) { UiXf r = {sx, 0, 0, 0, sy, 0}; return r; 
 
 static inline float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
+/* bilinear sample of src at texel position (tu, tv) (texel centres at .5 removed by the caller), added to acc times wgt */
+static inline void bilinear(const UiImage *src, float tu, float tv, float wgt, float acc[4]) {
+    int ix = (int)floorf(tu), iy = (int)floorf(tv);
+    float fx = tu - (float)ix, fy = tv - (float)iy;
+    for (int k = 0; k < 4; k++) {
+        int sx = ix + (k & 1), sy = iy + (k >> 1);
+        float w = wgt * ((k & 1) ? fx : 1 - fx) * ((k >> 1) ? fy : 1 - fy);
+        if (sx < 0) sx = 0; if (sy < 0) sy = 0; if (sx >= src->w) sx = src->w - 1; if (sy >= src->h) sy = src->h - 1;
+        if (src->ch == 1) acc[3] += w * src->px[(size_t)sy * src->w + sx];
+        else { const uint8_t *q = src->px + ((size_t)sy * src->w + sx) * 4; for (int c = 0; c < 4; c++) acc[c] += w * q[c]; }
+    }
+}
 void ui_draw(UiImage *dst, UiXf xf, float x0, float y0, float x1, float y1, const UiImage *src, float u0, float v0, float u1, float v1, uint32_t rgba) {
     ui_draw_edges(dst, xf, x0, y0, x1, y1, src, u0, v0, u1, v1, rgba, UI_EDGE_ALL);
 }
@@ -411,6 +425,11 @@ void ui_draw_edges(UiImage *dst, UiXf xf, float x0, float y0, float x1, float y1
     if (bx0 < 0) bx0 = 0; if (by0 < 0) by0 = 0; if (bx1 > dst->w) bx1 = dst->w; if (by1 > dst->h) by1 = dst->h;
     float cr = (float)(rgba >> 24) / 255.0f, cg = (float)((rgba >> 16) & 255) / 255.0f, cb = (float)((rgba >> 8) & 255) / 255.0f, ca = (float)(rgba & 255) / 255.0f;
     float du = (u1 - u0) / (x1 - x0), dv = (v1 - v0) / (y1 - y0);
+    /* made smaller (a font's large glyphs as small letters): one bilinear sample per pixel would skip texels and lose thin
+     * strokes, so the texels the pixel covers are averaged, with n x n samples spread over its footprint */
+    float fpx = fabsf(du) / (kx > 0 ? kx : 1), fpy = fabsf(dv) / (ky > 0 ? ky : 1);
+    int nsx = fpx > 1.5f ? (int)ceilf(fpx) : 1, nsy = fpy > 1.5f ? (int)ceilf(fpy) : 1;
+    if (nsx > 4) nsx = 4; if (nsy > 4) nsy = 4;
     for (int Y = by0; Y < by1; Y++) {
         uint8_t *row = dst->px + (size_t)Y * dst->w * 4;
         for (int X = bx0; X < bx1; X++) {
@@ -424,15 +443,13 @@ void ui_draw_edges(UiImage *dst, UiXf xf, float x0, float y0, float x1, float y1
             if (cov <= 0.0f) continue;
             float sr = 1, sg = 1, sb = 1, sa = 1;
             if (src) {
-                float tu = u0 + (lx - x0) * du - 0.5f, tv = v0 + (y1 - ly) * dv - 0.5f;
-                int ix = (int)floorf(tu), iy = (int)floorf(tv);
-                float fx = tu - (float)ix, fy = tv - (float)iy, acc[4] = {0, 0, 0, 0};
-                for (int k = 0; k < 4; k++) {
-                    int sx = ix + (k & 1), sy = iy + (k >> 1);
-                    float wgt = ((k & 1) ? fx : 1 - fx) * ((k >> 1) ? fy : 1 - fy);
-                    if (sx < 0) sx = 0; if (sy < 0) sy = 0; if (sx >= src->w) sx = src->w - 1; if (sy >= src->h) sy = src->h - 1;
-                    if (src->ch == 1) acc[3] += wgt * src->px[(size_t)sy * src->w + sx];
-                    else { const uint8_t *q = src->px + ((size_t)sy * src->w + sx) * 4; for (int c = 0; c < 4; c++) acc[c] += wgt * q[c]; }
+                float tu = u0 + (lx - x0) * du - 0.5f, tv = v0 + (y1 - ly) * dv - 0.5f, acc[4] = {0, 0, 0, 0};
+                if (nsx == 1 && nsy == 1) bilinear(src, tu, tv, 1.0f, acc);
+                else {
+                    float w1 = 1.0f / (float)(nsx * nsy);
+                    for (int sy = 0; sy < nsy; sy++)
+                        for (int sx = 0; sx < nsx; sx++)
+                            bilinear(src, tu + ((float)sx + 0.5f - nsx * 0.5f) / (float)nsx * fpx, tv + ((float)sy + 0.5f - nsy * 0.5f) / (float)nsy * fpy, w1, acc);
                 }
                 if (src->ch == 1) { sa = acc[3] / 255.0f; sr = sg = sb = sa; }
                 else { sr = acc[0] / 255.0f; sg = acc[1] / 255.0f; sb = acc[2] / 255.0f; sa = acc[3] / 255.0f; }
@@ -464,14 +481,47 @@ static uint32_t icon_code(int group, int type) {
     }
 }
 
+/* a sheet at half its size: each texel the average of four (coverage sheets: one channel; RGBA ones: four) */
+static void half(const UiImage *s, UiImage *d) {
+    int c = s->ch, w = (s->w + 1) / 2, h = (s->h + 1) / 2;
+    d->w = w; d->h = h; d->ch = c; d->px = malloc((size_t)w * h * c);
+    if (!d->px) { d->w = d->h = 0; return; }
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            for (int k = 0; k < c; k++) {
+                int x0 = 2 * x, y0 = 2 * y, x1 = x0 + 1 < s->w ? x0 + 1 : x0, y1 = y0 + 1 < s->h ? y0 + 1 : y0;
+                int sum = s->px[((size_t)y0 * s->w + x0) * c + k] + s->px[((size_t)y0 * s->w + x1) * c + k] + s->px[((size_t)y1 * s->w + x0) * c + k] + s->px[((size_t)y1 * s->w + x1) * c + k];
+                d->px[((size_t)y * w + x) * c + k] = (uint8_t)((sum + 2) / 4);
+            }
+}
+/* the sheet to draw from for letters `ratio` texels per pixel: the halved one nearest above (level L: 2^L texels of
+ * the sheet per texel), so that one bilinear sample per pixel (at most 1.5 texels) is enough */
+static const UiImage *sheet_for(UiFont *f, int sheet, float ratio, int *level) {
+    int L = 0;
+    while (L < 3 && ratio > 1.5f) { ratio *= 0.5f; L++; }
+    *level = 0;
+    if (!L) return &f->sheets[sheet];
+    if (!f->mips) { f->mips = calloc((size_t)f->nsheets * 3, sizeof *f->mips); if (!f->mips) return &f->sheets[sheet]; }
+    for (int l = 1; l <= L; l++) {
+        UiImage *m = &f->mips[sheet * 3 + l - 1];
+        if (!m->px) half(l == 1 ? &f->sheets[sheet] : &f->mips[sheet * 3 + l - 2], m);
+        if (!m->px) { L = l - 1; break; }
+    }
+    *level = L;
+    return L ? &f->mips[sheet * 3 + L - 1] : &f->sheets[sheet];
+}
 static float glyph(UiImage *dst, UiXf xf, const UiFont *f, int g, float x, float y, float scale, uint32_t rgba) {
     int8_t w[3];
     widths_of(f, g, w);
     int per = f->cols * f->rows, sheet = g / per, cell = g % per, col = cell % f->cols, row = cell / f->cols;
     if (dst && sheet < f->nsheets && (uint8_t)w[1]) {
-        float u = (float)(col * (f->cell_w + 1)), v = (float)(row * (f->cell_h + 1));
+        float px_per_texel = scale * sqrtf(xf.a * xf.a + xf.d * xf.d);
+        int L = 0;
+        const UiImage *im = sheet_for((UiFont *)f, sheet, px_per_texel > 0 ? 1.0f / px_per_texel : 1.0f, &L);
+        float k = 1.0f / (float)(1 << L);
+        float u = (float)(col * (f->cell_w + 1)) * k, v = (float)(row * (f->cell_h + 1)) * k;
         float gx = x + (float)w[0] * scale, top = y + (float)f->baseline * scale;
-        ui_draw(dst, xf, gx, top - (float)f->cell_h * scale, gx + (float)(uint8_t)w[1] * scale, top, &f->sheets[sheet], u, v, u + (float)(uint8_t)w[1], v + (float)f->cell_h, rgba);
+        ui_draw(dst, xf, gx, top - (float)f->cell_h * scale, gx + (float)(uint8_t)w[1] * scale, top, im, u, v, u + (float)(uint8_t)w[1] * k, v + (float)f->cell_h * k, rgba);
     }
     return (float)(uint8_t)w[2] * scale;
 }

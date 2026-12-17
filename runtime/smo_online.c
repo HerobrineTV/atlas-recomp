@@ -415,6 +415,7 @@ static volatile LONG g_title;
 static volatile ULONGLONG g_pause_at;                       /* the pause menu of a stage waited for a choice then */
 static int paused(void) { return g_title != 1 && GetTickCount64() - g_pause_at < 300; }   /* the title menu is a pause menu too */
 int online_title_shown(void) { return g_title == 1 || paused(); }   /* nnhid.c: X there (and in the pause menu) opens the menu */
+int online_title_screen(void) { return g_title == 1; }        /* debug_menu.c: the version line, only on the title screen */
 void online_frame(void) {
     static int title_was = -1;
     static uint32_t note_seen;

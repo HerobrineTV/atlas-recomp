@@ -59,10 +59,29 @@ typedef struct {
     int we_clipped_off;                                     /* its clipping was on and we turned it off */
     int was_remote;                                         /* run elsewhere until the last frame */
     int heavy;                                              /* a Chain Chomp: a bigger margin before it changes owner */
+    int ever_hacked;                                        /* captured (here or elsewhere) since the stage was made */
+    uint64_t init_nerve;                                    /* its nerve when the stage was made (a waiting one) */
+    float home[3];                                          /* where the stage put it */
+    DWORD sunk_since;                                       /* a Chain Chomp owned here far below home since then */
 } Enemy;
+
+/* Nerves of a capture. A captured enemy goes through nerves of its own (captured, let go, getting up) whose code needs
+ * the capturing player and what the capture left in the actor. Copied to another game and run there later (that game
+ * takes the enemy over), such a nerve waits for something that never comes: the enemy stands frozen and cannot be
+ * captured again. Which nerves those are is learnt per stage: a nerve seen on an enemy that has been captured and never
+ * on one that has not. Such a nerve is not copied, and an enemy taken over in one starts again in its first nerve. */
+#define NNERVE 512
+static uint64_t g_nv_normal[NNERVE]; static int g_nnormal;
+static int nerve_normal(uint64_t nv) { for (int i = 0; i < g_nnormal; i++) if (g_nv_normal[i] == nv) return 1; return 0; }
+static void nerve_seen(const void *ep, uint64_t nv);
 
 static Enemy g_en[MAX_EN];
 static int g_nen;
+static void nerve_seen(const void *ep, uint64_t nv) {       /* nv on enemy e: learnt as a normal nerve if e was never captured */
+    const Enemy *e = (const Enemy *)ep;
+    if (!nv || e->ever_hacked || g_nnormal >= NNERVE || nerve_normal(nv)) return;
+    g_nv_normal[g_nnormal++] = nv;
+}
 static uint32_t g_hash;
 static uint64_t g_build[MAX_EN];                            /* the stage being made */
 static int g_nbuild;
@@ -133,9 +152,15 @@ void coop_enemy_stage_made(Ctx *c) {
         for (const char *s = m ? m : "?"; *s; s++) g_build_hash = (g_build_hash ^ (uint8_t)*s) * 16777619u;
         g_build_hash = (g_build_hash ^ '|') * 16777619u;
         g_en[g_nen].actor = g_build[i]; g_en[g_nen].owner = NOBODY; g_en[g_nen].heavy = m && strstr(m, "Wanwan") != NULL;
+        {   uint64_t nk = *(uint64_t *)(uintptr_t)(g_build[i] + 144);   /* LiveActor: its NerveKeeper; +8 the nerve */
+            g_en[g_nen].init_nerve = nk ? *(uint64_t *)(uintptr_t)(nk + 8) : 0;
+            const float *hp = F.get_trans ? (const float *)(uintptr_t)gcall(c, F.get_trans, g_build[i], 0, 0, 0) : NULL;
+            if (hp) memcpy(g_en[g_nen].home, hp, 12); }
         put(g_build[i], g_nen); g_nen++;
     }
     g_hash = g_build_hash ^ (uint32_t)g_nen;
+    g_nnormal = 0;
+    for (int i = 0; i < g_nen; i++) nerve_seen(&g_en[i], g_en[i].init_nerve);
     g_nbuild = 0; g_build_hash = 2166136261u;
     g_live = 1;
     if (getenv("SMO_ENEMY_DEBUG")) for (int i = 0; i < g_nen; i++) {
@@ -206,6 +231,8 @@ static void pull(const CoopPlayer *pl, int npl, DWORD now) {
         int who = index_of(pl, npl, from[i]);
         if (who < 0 || who != e->owner) continue;          /* only its owner tells */
         e->st = st[i]; e->told = 1;
+        if (st[i].flags & EF_HACKED) e->ever_hacked = 1;
+        nerve_seen(e, st[i].nerve);
         if (st[i].flags & EF_LOCK) e->lock_until = now + 1000;
     }
 }
@@ -256,7 +283,8 @@ static void apply(Ctx *c) {
         else if (!alive && want) { gcall(c, *(uint64_t *)(uintptr_t)(vt + 24), a, 0, 0, 0); e->placed = 0; }   /* appear */
         /* not a capture's nerves: its code there needs the capturing player, who is not in this game */
         uint64_t nv = e->st.nerve;
-        if (want && !(e->st.flags & EF_HACKED) && nv != e->nerve && nv >= 0x7100000000ULL && nv < 0x7103000000ULL) {
+        if (want && !(e->st.flags & EF_HACKED) && nv != e->nerve && nv >= 0x7100000000ULL && nv < 0x7103000000ULL
+            && (!e->ever_hacked || nerve_normal(nv))) {      /* not a nerve of a capture (see nerve_seen) */
             uint64_t nk = *(uint64_t *)(uintptr_t)(a + 144);   /* LiveActor: its NerveKeeper */
             if (nk) {                                       /* the nerve as the owner's (not run here) */
                 *(uint64_t *)(uintptr_t)(nk + 8) = nv;
@@ -304,7 +332,7 @@ static void send_owned(Ctx *c, DWORD now, int hacked) {
             uint64_t a = e->actor;
             int alive = (int)(gcall(c, F.is_alive, a, 0, 0, 0) & 1);
             uint8_t fl = alive ? EF_ALIVE : 0;
-            if (i == hacked) e->hacked_until = now + 2000;
+            if (i == hacked) { e->hacked_until = now + 2000; e->ever_hacked = 1; }
             if (now < e->hacked_until) fl |= EF_LOCK | EF_HACKED;
             else if (now - e->claimed < 3000) fl |= EF_LOCK;
             if (!alive && fl == e->sent_flags && now - e->sent_at < 1000) continue;   /* the dead: once a second */
@@ -320,6 +348,7 @@ static void send_owned(Ctx *c, DWORD now, int hacked) {
             if (F.get_frame && an) s->frame = gcall_rf(c, F.get_frame, a);
             uint64_t nk = *(uint64_t *)(uintptr_t)(a + 144);
             if (nk) { uint64_t next = *(uint64_t *)(uintptr_t)(nk + 16); s->nerve = next ? next : *(uint64_t *)(uintptr_t)(nk + 8); }
+            nerve_seen(e, s->nerve);
             e->sent_flags = fl; e->sent_at = now;
         }
         if (n && (n == PER_MSG || i == g_nen)) {
@@ -356,6 +385,7 @@ void coop_enemy_tick(Ctx *c) {
     pull(pl, npl, now);
     int hacked = lookup(coop_player_local(2));             /* a capture: always this game's */
     if (hacked >= 0 && g_en[hacked].owner != g_me) claim(hacked);
+    if (hacked >= 0) g_en[hacked].ever_hacked = 1;
     if (arbiter == g_me) arbitrate(c, now, idx, pos, n);
     apply(c);
     /* taken over: the actor was placed by hand (updatePoseTrans) while another game ran it, and its collider still
@@ -369,15 +399,34 @@ void coop_enemy_tick(Ctx *c) {
             float at[3]; if (p) { memcpy(at, p, 12); gcall(c, F.reset_pos, e->actor, (uint64_t)(uintptr_t)at, 0, 0); }
             if (F.vel_zero) gcall(c, F.vel_zero, e->actor, 0, 0, 0);
             if (getenv("SMO_ENEMY_DEBUG")) printf("coop: enemy %d runs here again: position reset\n", i);
+            uint64_t nk = *(uint64_t *)(uintptr_t)(e->actor + 144);
+            uint64_t cur = nk ? *(uint64_t *)(uintptr_t)(nk + 8) : 0;
+            if (nk && e->ever_hacked && cur && e->init_nerve && cur != e->init_nerve && !nerve_normal(cur)) {
+                *(uint64_t *)(uintptr_t)(nk + 8) = e->init_nerve;   /* a capture's nerve copied from its owner: from the start */
+                *(uint64_t *)(uintptr_t)(nk + 16) = 0;
+                *(int32_t *)(uintptr_t)(nk + 24) = 0;
+                e->nerve = e->init_nerve;
+                printf("coop: enemy %d taken over in a nerve of a capture (%llx): it starts again in its first nerve\n", i, (unsigned long long)cur);
+            }
         }
         e->was_remote = r;
     }
-    /* an enemy runs off screen too while others are near: the game stops actors out of view, and the others would see it
-     * stand still in whatever it was doing; a copy is placed only while it moves, so it is never stopped either */
+    /* an enemy runs off screen too while another player is near it: the game stops actors out of view, and that player
+     * would see it stand still in whatever it was doing; a copy is placed only while it moves, so it is never stopped
+     * either. Only near another player (40 m): run off screen far from everyone, a Chain Chomp on a platform whose own
+     * collision the game had turned off out of view fell through it and stayed under the floor. */
     if (F.no_clip && F.clip && F.is_no_clip)
         for (int i = 0; i < g_nen; i++) {
             Enemy *e = &g_en[i];
-            int want = n > 1 && (e->owner == g_me || remote(e));   /* a copy too: it is placed only while it moves */
+            int near_other = 0;
+            if (n > 1) {
+                const float *p = (const float *)(uintptr_t)gcall(c, F.get_trans, e->actor, 0, 0, 0);
+                for (int k = 1; p && k < n && !near_other; k++) {
+                    float dx = pos[k][0] - p[0], dy = pos[k][1] - p[1], dz = pos[k][2] - p[2];
+                    near_other = dx * dx + dy * dy + dz * dz < 4000.0f * 4000.0f;
+                }
+            }
+            int want = near_other && (e->owner == g_me || remote(e));   /* a copy too: it is placed only while it moves */
             if (want && !e->noclip) {
                 e->noclip = 1;
                 if (!(gcall(c, F.is_no_clip, e->actor, 0, 0, 0) & 1)) { gcall(c, F.no_clip, e->actor, 0, 0, 0); e->we_clipped_off = 1; }
@@ -387,7 +436,41 @@ void coop_enemy_tick(Ctx *c) {
                 e->we_clipped_off = 0;
             }
         }
+    /* a Chain Chomp run here that went far below where the stage put it and stays there (it is on a chain: only a fall
+     * through the floor takes it there) is put back home, in its first nerve, as if the stage had just made it */
+    {   static int sink_at = -1, sink_idx, sink_done;     /* TEST AID: SMO_TEST_CHOMP_SINK=<frame>:<index> puts that Chain Chomp 30 m under the floor */
+        if (sink_at < 0) { const char *t = getenv("SMO_TEST_CHOMP_SINK"); sink_at = 0; if (t && strchr(t, ':')) { sink_at = atoi(t); sink_idx = atoi(strchr(t, ':') + 1); } }
+        if (sink_at > 0 && !sink_done && g_frame >= sink_at && sink_idx < g_nen && g_en[sink_idx].owner == g_me && F.reset_pos) {
+            const float *p = (const float *)(uintptr_t)gcall(c, F.get_trans, g_en[sink_idx].actor, 0, 0, 0);
+            if (p) { float at[3] = {p[0], p[1] - 3000.0f, p[2]}; gcall(c, F.reset_pos, g_en[sink_idx].actor, (uint64_t)(uintptr_t)at, 0, 0); sink_done = 1; printf("coop: TEST: Chain Chomp %d put 30 m down\n", sink_idx); }
+        }
+    }
+    if (F.reset_pos)
+        for (int i = 0; i < g_nen; i++) {
+            Enemy *e = &g_en[i];
+            if (!e->heavy || remote(e) || i == hacked || now < e->hacked_until || !(gcall(c, F.is_alive, e->actor, 0, 0, 0) & 1)) { e->sunk_since = 0; continue; }
+            const float *p = (const float *)(uintptr_t)gcall(c, F.get_trans, e->actor, 0, 0, 0);
+            if (!p || p[1] > e->home[1] - 1500.0f) { e->sunk_since = 0; continue; }
+            if (!e->sunk_since) { e->sunk_since = now; continue; }
+            if (now - e->sunk_since < 1500) continue;
+            float at[3]; memcpy(at, e->home, 12);
+            printf("coop: Chain Chomp %d fell through the floor (%.0f below home): put back home\n", i, e->home[1] - p[1]);
+            gcall(c, F.reset_pos, e->actor, (uint64_t)(uintptr_t)at, 0, 0);
+            if (F.vel_zero) gcall(c, F.vel_zero, e->actor, 0, 0, 0);
+            uint64_t nk = *(uint64_t *)(uintptr_t)(e->actor + 144);
+            if (nk && e->init_nerve) { *(uint64_t *)(uintptr_t)(nk + 8) = e->init_nerve; *(uint64_t *)(uintptr_t)(nk + 16) = 0; *(int32_t *)(uintptr_t)(nk + 24) = 0; }
+            e->sunk_since = 0;
+        }
     if (n > 1 && g_frame % 3 == 0) send_owned(c, now, hacked);
+    if (getenv("SMO_ENEMY_DEBUG") && g_frame % 60 == 0)        /* the Chain Chomps' height here and as told (sinking) */
+        for (int i = 0; i < g_nen; i++) {
+            Enemy *e = &g_en[i];
+            if (!e->heavy) continue;
+            const float *p = (const float *)(uintptr_t)gcall(c, F.get_trans, e->actor, 0, 0, 0);
+            printf("coop: chomp %d owner %d%s alive %d at %.0f %.0f %.0f%s", i, e->owner, remote(e) ? " (copy)" : "", (int)(gcall(c, F.is_alive, e->actor, 0, 0, 0) & 1),
+                   p ? p[0] : 0, p ? p[1] : 0, p ? p[2] : 0, remote(e) ? "" : "\n");
+            if (remote(e)) printf(", told %.0f %.0f %.0f\n", e->st.pos[0], e->st.pos[1], e->st.pos[2]);
+        }
     if (getenv("SMO_ENEMY_DEBUG") && g_frame % 120 == 0) {
         int mine = 0, other = 0, free_ = 0;
         for (int i = 0; i < g_nen; i++) { if (g_en[i].owner == g_me) mine++; else if (g_en[i].owner == NOBODY) free_++; else other++; }

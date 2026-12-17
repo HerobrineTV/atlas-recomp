@@ -291,7 +291,7 @@ static void on_event(int ev, uint64_t who, const char *text) {
         note("%s", text ? text : "error");
         if (g_state == ST_HOST_OPENING || g_state == ST_JOINING) { net_close(); g_state = ST_IDLE; }
         break;
-    case NET_EV_INFO: note("%s", text ? text : ""); break;
+    case NET_EV_INFO: note("%s", text ? text : ""); if (who) coop_save_peer_failed(who); break;   /* who: a peer whose connection failed */
     }
 }
 

@@ -81,8 +81,8 @@ static volatile LONG g_closing;
 int display_closing(void) { return g_closing != 0; }  /* smo_amiibo.c: the menu gives way to the game when the window is being closed */
 
 /* The window's mode (config\graphics.ini, gfx_options.c): windowed, borderless fullscreen, fullscreen (topmost), or the
- * default, a borderless window of the configured size (dragged anywhere to move it). F11, or a double-click in a borderless
- * window, switches between covering the monitor and the window; a window left by a mode that started covering the monitor
+ * default, a borderless window of the configured size (dragged anywhere to move it). F11 switches between covering the monitor
+ * and the window, a double-click in a borderless window makes it cover the monitor (never back: see wndproc); a window left by a mode that started covering the monitor
  * is the borderless window of the configured size, centred. Called on the window thread. */
 static int g_win_full;                                /* the window covers its monitor now */
 static int g_win_drag;                                /* the window is a borderless window now: its whole area moves it */
@@ -150,7 +150,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         LRESULT r = DefWindowProcA(h, m, w, l);
         return r == HTCLIENT ? HTCAPTION : r;
     }
-    if ((m == WM_NCLBUTTONDBLCLK && w == HTCAPTION && g_win_drag) || (m == WM_LBUTTONDBLCLK && g_win_full)) { window_fullscreen(h, !g_win_full); return 0; }
+    /* a double-click on a borderless window makes it cover the monitor; covering it, only F11 (or the menu) leaves: clicking
+     * fast in the game (the camera, the menus) is no way out of fullscreen */
+    if (m == WM_NCLBUTTONDBLCLK && w == HTCAPTION && g_win_drag && !g_win_full) { window_fullscreen(h, 1); return 0; }
     if (m == WM_KEYDOWN && w == VK_F11 && !(l & (1 << 30))) { window_fullscreen(h, !g_win_full); return 0; }
     if (m == WM_CLOSE) {                             /* the exit request: nn::oe decides (nnmisc.c oe_exit_request) whether the game ends now or after its exit-request handling section */
         InterlockedExchange(&g_closing, 1);

@@ -636,9 +636,9 @@ static void tag_mask(HDC dc, const WCHAR *wt, int n, int x, int y, int pw, int p
     GdiFlush();
     for (int i = 0; i < pw * ph; i++) out[i] = bits[i * 4 + 1];             /* grey: any channel */
 }
-int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int win_h, int *w, int *h) {
+int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int win_h, int *w, int *h, int px) {   /* px: letter height at 1080 lines */
     double k = win_h / 1080.0; if (k < 0.6) k = 0.6; if (k > 2.5) k = 2.5;
-    int fs = (int)(30 * k), rim = (int)(3 * k) > 1 ? (int)(3 * k) : 2, pad = rim + (int)(4 * k);
+    int fs = (int)(px * k), rim = (int)(3 * k) > 1 ? (int)(3 * k) : 2, pad = rim + (int)(4 * k);
     WCHAR wt[64];
     int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wt, 64) - 1;
     if (n <= 0) return 0;
@@ -693,6 +693,30 @@ int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int wi
     SelectObject(dc, oldbm); DeleteObject(bm); SelectObject(dc, oldf); DeleteObject(f); DeleteDC(dc);
     *w = pw; *h = ph;
     return 1;
+}
+/* nvn_vk_draw.c: the line in the bottom right corner of the title screen, "Atlas Recomp v<version>" (launcher\version.txt,
+ * the one file every build and release carries: found from the exe's folder upwards, build\bin or build\<target>\bin);
+ * NULL when the title screen is not shown or no version is known */
+int online_title_screen(void);                                  /* smo_online.c */
+const char *title_version_line(void) {
+    static char line[40]; static int done;
+    if (!done) {
+        done = 1;
+        char dir[MAX_PATH]; DWORD n = GetModuleFileNameA(NULL, dir, MAX_PATH);
+        for (int up = 0; n && n < MAX_PATH && up < 5 && !line[0]; up++) {
+            char *sl = strrchr(dir, '\\'); if (!sl) break;
+            *sl = 0;
+            char p[MAX_PATH + 32]; snprintf(p, sizeof p, "%s\\launcher\\version.txt", dir);
+            FILE *f = fopen(p, "rb");
+            if (!f) continue;
+            char v[24] = {0}; size_t r = fread(v, 1, sizeof v - 1, f); fclose(f);
+            v[r] = 0; v[strcspn(v, "\r\n \t")] = 0;
+            if (v[0]) snprintf(line, sizeof line, "Atlas Recomp v%s", v);
+        }
+        if (getenv("SMO_TITLE_VERSION") && !atoi(getenv("SMO_TITLE_VERSION"))) line[0] = 0;    /* off: SMO_TITLE_VERSION=0 */
+        printf("title screen: version line %s%s\n", line[0] ? "" : "off", line);
+    }
+    return line[0] && online_title_screen() ? line : NULL;
 }
 /* the joining screen changes on its own (its progress, its running dot): drawn again every tenth of a second */
 static int join_shown(void) {

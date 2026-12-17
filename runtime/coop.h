@@ -40,6 +40,7 @@ enum {
     COOP_MSG_COIN,                   /*   a purple coin (CoinCollect) a player got (coop_world.c), reliable */
     COOP_MSG_MOONS,                  /*   all moons a game has (a bit each), every 5 s: none is missed (coop_world.c) */
     COOP_MSG_BREAK,                  /*   an object broken in a stage (a brick, a rock, a crate ...): gone for all (coop_world.c) */
+    COOP_MSG_COINS,                  /*   a change of the coin count (got, paid, lost): the same for all (coop_world.c), reliable */
     COOP_MSG_MODE_FIRST   = 0x400,   /* game-mode events (hide and seek: roles, tagged, round timer, ...) */
 };
 
@@ -95,6 +96,7 @@ typedef void (*CoopHandler)(uint64_t from, int type, const uint8_t *data, uint32
 enum { COOP_EV_PLAYER_NEW = 1 /* host: someone joined */, COOP_EV_JOINED /* client: in the host's game */, COOP_EV_ENDED };
 void coop_save_event(int ev, uint64_t who);
 void coop_save_tick(void);
+void coop_save_peer_failed(uint64_t who);    /* the connection to who failed: a save on the way to or from it starts again */
 void coop_save_install(void);                /* boot: restores a backup left by a crash, hooks the game's save code */
 int  coop_save_backup_active(void);          /* a client's own save is backed up and not restored yet */
 void coop_save_popup(const char *title, const char *text);   /* host: an achievement pop-up for everyone */

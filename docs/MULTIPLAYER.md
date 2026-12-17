@@ -131,7 +131,11 @@ Console commands that change the game for everyone (F9 console, `/` commands) ar
 
 - **The host's save is the session's save.** When someone joins, the host's game saves first (the game's own save,
   so the client gets the game as it is now) and then sends the save folder to the client, paced so that Steam drops
-  nothing; a client that gets it incomplete asks again (up to three times). A joining screen shows the progress.
+  nothing. A failed Steam connection loses the reliable messages still on the way in it: the client notices a missing
+  part at once (the parts of a file come in order), a save that came incomplete, or one that stopped coming (nothing
+  for 20 s), and asks for it again, as long as the session lasts (a pop-up after the third time); the host starts a
+  save on the way to a player whose connection failed again from the start. A joining screen shows the progress.
+  `SMO_COOP_TEST_DROP=<n>` (host, TEST) loses the n-th part once.
   On the title screen the client's game puts it in place and reads it again and says which file to choose. A client
   in a stage switches by itself after a three-second countdown: the save is put in place and the game loads the host's
   file directly (the game's own reload, `HakoniwaSequence` DestroyToReboot with the file to play). Everyone has the
@@ -140,8 +144,12 @@ Console commands that change the game for everyone (F9 console, `/` commands) ar
   saves first and the menu opens once the save is on disk.
 - **The client's own save is never at risk.** Before the host's save is loaded, the client's save folder is copied
   into a backup folder (`userdata/coop_backup/<time>/save`; `userdata/coop_backup/ACTIVE` names it). When the session
-  ends, the copy comes back: at once on the title screen, otherwise on the next return to it, and until then nothing
-  the game saves is written (the host's progress never lands on the own save). When the game closes, the copy comes
+  ends (the host left, was disconnected or went silent, or the player left), the copy comes back: on the title screen
+  at once; in a stage the player is told so, and three seconds later the own save folder is put back and the game loads
+  the file the player played before joining (the game's own reload, as when joining; file 1 when the player joined
+  from the title screen). Until the own file plays, nothing the game saves is written (the host's progress never lands
+  on the own save). A session that ends before the host's save was loaded changes nothing: the player still plays the
+  own file, and it is saved as usual. When the game closes, the copy comes
   back too. After a crash or a killed process, the next start of the game finds `ACTIVE` and restores the backup
   before anything else. The backup folders stay; they can be deleted by hand.
 
@@ -207,6 +215,10 @@ there.
   in the stage (also when its own code turns that on, as the Chain Chomp's does with no player near), so they do not
   see it stand still in the middle of an attack. The copies of the other games' enemies are never stopped either: they are placed only
   while they move.
+- **Nerves of a capture:** a captured enemy goes through nerves of its own (captured, let go, getting up) whose code
+  needs the capturing player. Copied to another game and run there later, such a nerve waits forever: the enemy stood
+  frozen and could not be captured again. Each game learns per stage which nerves only captured enemies have had; those
+  are not copied, and an enemy taken over in one starts again in the nerve it had when the stage was made.
 - **Not shared:** what an enemy drops (coins, hearts) appears in the game that defeated it, for that player; the
   effects an enemy's action plays come with the action everywhere, effects its code starts by itself only at the owner;
   enemies made later in the stage (shot, spawned) run in each game alone.
@@ -220,6 +232,13 @@ that becomes got that way goes away; one this game's Mario is collecting stays h
 kingdom, and every 5 s each game sends all its moons as bits (`COOP_MSG_MOONS`), so none is missed. A multi moon is one
 moon there and counts 3 through the game's own path. A client still on its own save neither sends nor takes moons and
 coins; that starts once it plays the host's file.
+
+**Coins:** one purse for everyone. Each game looks at its coin count every frame and tells the others any change (coins
+got, paid in a shop, lost by a miss; `COOP_MSG_COINS`, reliable), and they add the same with the game's
+`GameDataFile::addCoin`. `SMO_WORLD_COINS_AT=<frames>:<n>` (TEST) gives this game n coins (negative: takes them).
+
+The log says when a game starts or stops sharing the progress, and why not (`this game shares / does not share the
+session's progress`): a client shares it once it plays the host's file of the host's save.
 
 **Purple coins:** `GameDataFile::addCoinCollect` is watched for the coin's stage and placement id; the others mark the
 same coin in their save (count and save request as the game does) and a coin with that id in their stage goes away

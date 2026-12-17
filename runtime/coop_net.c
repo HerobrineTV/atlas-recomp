@@ -327,7 +327,11 @@ static void steam_callback(CallbackMsg *m) {
         else printf("coop: a connection from %llu refused: not in our lobby\n", (unsigned long long)who.u.steam_id);
         break;
     }
-    case CB_NM_SESSION_FAILED: g_ev(NET_EV_INFO, 0, "a connection to a player failed (Steam relay); it is tried again"); break;
+    case CB_NM_SESSION_FAILED: {                           /* SteamNetworkingMessagesSessionFailed_t: SteamNetConnectionInfo_t, the remote identity first */
+        NetIdentity who; memcpy(&who, p, sizeof who);
+        /* the reliable messages still on the way in that session are lost: coop_save.c sends the save again */
+        g_ev(NET_EV_INFO, who.type == ID_STEAM ? who.u.steam_id : 0, "a connection to a player failed (Steam relay); it is tried again");
+        break; }
     case 503: {                                            /* LobbyInvite_t: a friend invited us */
         uint64_t who, lobby; memcpy(&who, p, 8); memcpy(&lobby, p + 8, 8);
         EnterCriticalSection(&g_lock);

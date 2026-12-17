@@ -3525,11 +3525,12 @@ static void dbg_draw(uint32_t index) { dbg_prepare(); dbg_blit(R.cmd, V.images[i
  * letters (white, with a dark rim) into a picture with alpha; here they are drawn into the swapchain image with blending,
  * nothing around them. Needs smo_glslang.dll (the two small stages below) and push descriptors. */
 int coop_name_tags(char (*names)[32], float *xy, int max);
-int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int win_h, int *w, int *h);
+int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int win_h, int *w, int *h, int px);
+const char *title_version_line(void);                          /* debug_menu.c: the recomp's version on the title screen */
 #define NTAG 8
 #define TAG_MAXW 640
 #define TAG_MAXH 128
-typedef struct { VkImage img; VMem mem; VkImageView view; VkBuffer buf; VMem bmem; char name[32]; int w, h, H, ok; } TagPic;
+typedef struct { VkImage img; VMem mem; VkImageView view; VkBuffer buf; VMem bmem; char name[32]; int w, h, H, ok, px; } TagPic;
 static TagPic g_tag[NTAG];
 static struct { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout dsl; VkSampler smp; int failed; VkImage sw[8]; VkImageView swv[8]; } g_tp;
 static const char k_tag_vs[] =
@@ -3637,7 +3638,10 @@ static VkImageView tag_swap_view(uint32_t index) {      /* a view of the swapcha
 }
 static void tags_draw(uint32_t index) {
     char nm[NTAG][32]; float xy[NTAG * 2];
-    int n = coop_name_tags(nm, xy, NTAG), W = (int)V.extent.width, H = (int)V.extent.height, any = 0;
+    int n = coop_name_tags(nm, xy, NTAG - 1), W = (int)V.extent.width, H = (int)V.extent.height, any = 0, vi = -1;
+    if (n < 0) n = 0;
+    const char *ver = title_version_line();             /* the title screen: the recomp's version, bottom right, the same letters smaller */
+    if (ver) { vi = n++; snprintf(nm[vi], 32, "%s", ver); }
     if (n <= 0 || !tag_pipeline()) return;
     VkImageView sv = tag_swap_view(index);
     if (!sv) return;
@@ -3660,11 +3664,12 @@ static void tags_draw(uint32_t index) {
             t->buf = vbuf_new((uint64_t)TAG_MAXW * TAG_MAXH * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &t->bmem);
             t->name[0] = 0; t->ok = -1;
         }
-        if (strcmp(t->name, nm[i]) || t->H != H) {      /* a new name or window size: a new picture */
-            memcpy(t->name, nm[i], 32); t->H = H;
+        int px = i == vi ? 20 : 30;
+        if (strcmp(t->name, nm[i]) || t->H != H || t->px != px) {      /* a new name or window size: a new picture */
+            memcpy(t->name, nm[i], 32); t->H = H; t->px = px;
             int fresh = t->ok < 0;
             memset(t->bmem.map, 0, (size_t)TAG_MAXW * TAG_MAXH * 4);
-            t->ok = tag_render(nm[i], (unsigned char *)t->bmem.map, TAG_MAXW, TAG_MAXH, H, &t->w, &t->h);
+            t->ok = tag_render(nm[i], (unsigned char *)t->bmem.map, TAG_MAXW, TAG_MAXH, H, &t->w, &t->h, px);
             if (!t->ok) { if (fresh) t->ok = -1; continue; }
             VkBufferImageCopy c;
             memset(&c, 0, sizeof c);
@@ -3692,6 +3697,7 @@ static void tags_draw(uint32_t index) {
         TagPic *t = &g_tag[i];
         if (t->ok <= 0) continue;
         float x0 = xy[i * 2] * W - t->w * 0.5f, y0 = xy[i * 2 + 1] * H - t->h;   /* centred above the head */
+        if (i == vi) { x0 = W - t->w - H / 60.0f; y0 = H * 0.915f - t->h; }   /* the version: bottom right, just above the title menu's button bar */
         float pc[8] = {x0 / W * 2 - 1, y0 / H * 2 - 1, (x0 + t->w) / W * 2 - 1, (y0 + t->h) / H * 2 - 1,
                        (float)t->w / TAG_MAXW, (float)t->h / TAG_MAXH, 0, 0};
         VkDescriptorImageInfo ii = {g_tp.smp, t->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};

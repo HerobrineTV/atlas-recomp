@@ -174,6 +174,8 @@ static LRESULT CALLBACK in_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_KEYDOWN) { int nnpad_hotkey_vk(int); int k = nnpad_hotkey_vk(3); if (k && (int)w == k) { PostMessageA(g_win, WM_CON_TOGGLE, 0, 0); return 0; } }
     return CallWindowProcA(g_in_proc, h, m, w, l);
 }
+static ULONGLONG g_asked;                          /* when F9 asked for the console the first time (the log line: how long it took) */
+static ULONGLONG ms_since(void) { return GetTickCount64() - g_asked; }
 static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_SIZE: {
@@ -191,12 +193,14 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         InterlockedExchange(&g_visible, on);
         ShowWindow(h, on ? SW_SHOW : SW_HIDE);
         if (on) { follow(); SetForegroundWindow(h); SetFocus(g_in); }
+        { static int once; if (on && !once) { once = 1; printf("console: shown %llu ms after F9\n", ms_since()); } }
         return 0; }
     }
     return DefWindowProcA(h, m, w, l);
 }
 static DWORD WINAPI con_thread(LPVOID p) {
     (void)p;
+    ULONGLONG t_start = ms_since();
     WNDCLASSA wc; memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = win_proc; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "SmoConsole";
     wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hbrBackground = CreateSolidBrush(RGB(18, 20, 40));
@@ -204,13 +208,19 @@ static DWORD WINAPI con_thread(LPVOID p) {
     RegisterClassA(&wc);
     g_win = CreateWindowExA(0, "SmoConsole", "Console  (F9)", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 560, NULL, NULL, wc.hInstance, NULL);
     g_font = CreateFontA(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, FIXED_PITCH, "Consolas");
-    g_log = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL,
+    /* no word wrap (WS_HSCROLL | ES_AUTOHSCROLL): wrapping the log's last 512 KB took the edit control 7 s in the game's
+     * process (3.5 s of CPU for 180,000 characters at the title screen), unwrapped 50 ms */
+    g_log = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL | WS_HSCROLL | ES_AUTOHSCROLL,
                             0, 0, 10, 10, g_win, NULL, wc.hInstance, NULL);
     g_in = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, g_win, NULL, wc.hInstance, NULL);
     SendMessageA(g_log, WM_SETFONT, (WPARAM)g_font, TRUE); SendMessageA(g_in, WM_SETFONT, (WPARAM)g_font, TRUE);
     SendMessageA(g_log, EM_SETLIMITTEXT, 0, 0);
     g_in_proc = (WNDPROC)SetWindowLongPtrA(g_in, GWLP_WNDPROC, (LONG_PTR)in_proc);
+    ULONGLONG t_win = ms_since();
     open_log();
+    { FILETIME a, b, k, u; GetThreadTimes(GetCurrentThread(), &a, &b, &k, &u);
+      printf("console: opening: thread after %llu ms, window after %llu ms, log shown after %llu ms (cpu %llu ms, %d chars)\n", t_start, t_win, ms_since(),
+             ((((ULONGLONG)k.dwHighDateTime << 32) | k.dwLowDateTime) + (((ULONGLONG)u.dwHighDateTime << 32) | u.dwLowDateTime)) / 10000, GetWindowTextLengthA(g_log)); }
     append("--- Console: commands below (help lists them). F9 closes it. ---\r\n");
     SetTimer(g_win, 1, 150, NULL);
     PostMessageA(g_win, WM_CON_TOGGLE, 0, 0);
@@ -219,6 +229,6 @@ static DWORD WINAPI con_thread(LPVOID p) {
     return 0;
 }
 void console_toggle(void) {
-    if (!InterlockedExchange(&g_started, 1)) { HANDLE t = CreateThread(NULL, 0, con_thread, NULL, 0, NULL); if (t) CloseHandle(t); return; }
+    if (!InterlockedExchange(&g_started, 1)) { g_asked = GetTickCount64(); HANDLE t = CreateThread(NULL, 0, con_thread, NULL, 0, NULL); if (t) CloseHandle(t); return; }
     if (g_win) PostMessageA(g_win, WM_CON_TOGGLE, 0, 0);
 }

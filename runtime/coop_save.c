@@ -47,17 +47,31 @@ static uint64_t g_read_sync;                                /* SaveDataAccessFun
 static volatile LONG g_slot = -1;                           /* host: the file it plays (0-based); client: the host's */
 static volatile LONG g_my_file = -1;                        /* the file this game plays */
 static volatile LONG g_host_loaded;                         /* client: the host's save was loaded in this session */
+/* client: the host's save folder is in the place of the own one (from fs_save_replace(host) until the own one is back),
+ * and the file this game played when it joined (-1: none, the title screen) */
+static volatile LONG g_on_host_save, g_own_file = -1;
+static ULONGLONG g_kick_told, g_unblock_at;                 /* leaving the host's world: the countdown began; saves allowed again then */
 /* coop_world.c: this game plays the session's save (the host; a client once it loaded the host's save and plays the
  * host's file): only then are its moons, coins, ... the session's, and only then does it take the others' */
 int coop_save_synced(void) {
-    if (!coop_active()) return 0;
-    if (coop_is_host()) return 1;
-    return g_host_loaded && g_my_file >= 0 && g_my_file == g_slot;
+    int r = !coop_active() ? 0 : coop_is_host() ? 1 : (g_host_loaded && g_my_file >= 0 && g_my_file == g_slot);
+    static int was = -1;
+    if (r != was && coop_active()) {                        /* the log says when (and why not) this game shares the progress */
+        was = r;
+        printf("coop: this game %s the session's progress (host's save loaded %d, playing file %d, the host's file %d)\n",
+               r ? "shares" : "does not share", (int)g_host_loaded, (int)g_my_file, (int)g_slot);
+    }
+    return r;
 }
 static uint64_t g_send_to[COOP_MAX_PLAYERS]; static int g_nsend;   /* host: players who still get the save */
 static volatile LONG g_backup_wanted, g_received, g_ready, g_restore_wanted;
 static uint32_t g_rx_files, g_rx_bytes;
 static int g_rx_tries;                                      /* client: how often the save was asked for again */
+/* client: what came of the save so far, in order (reliable messages come in order; a gap means a connection failed and
+ * what was on the way in it is lost): the file being written and the next offset. g_rx_broken: a gap was seen, the rest
+ * of this sending is ignored and the save is asked for again. */
+static char g_rx_rel[80]; static uint32_t g_rx_off; static int g_rx_broken;
+static volatile ULONGLONG g_rx_heard, g_rx_asked;          /* the last BEGIN / CHUNK came then; SAVE_RESEND sent then */
 /* client: the joining screen (debug_menu.c draws it): 1 waiting for the save, 2 receiving, 3 loading on the title screen,
  * 4 loaded (choose the file), 0 nothing to show */
 static volatile LONG g_join_phase;
@@ -136,7 +150,9 @@ int coop_save_fresh(void) {                                 /* 1 = no save pendi
     if (GetTickCount64() - g_save_req_at > 10000) { InterlockedExchange(&g_save_req, 0); printf("coop: the fresh save did not come in 10 s: the last one is used\n"); return 1; }
     return 0;
 }
+void coop_save_file_poll(Ctx *c);
 void coop_save_drive(Ctx *c) {                              /* the game's main thread */
+    { static unsigned n; if (n++ % 15 == 0) coop_save_file_poll(c); }
     if (g_save_req == 2 && g_holder && g_done_save) {        /* started: done once the game's save sequence is */
         Ctx keep; memcpy(&keep, c, sizeof keep);
         c->x[0] = g_holder; call_guest(c, g_done_save);
@@ -266,7 +282,11 @@ static void job_step(void) {                                 /* a few chunks per
             ChunkHdr h; memset(&h, 0, sizeof h);
             snprintf(h.rel, sizeof h.rel, "%s", s->rel); h.offset = J.off; h.size = s->size;
             memcpy(buf, &h, sizeof h); memcpy(buf + sizeof h, s->data + J.off, n);
-            if ((ok = coop_send(J.to, SAVE_CHUNK, buf, (uint32_t)(sizeof h + n), 1))) {
+            static int chunks_sent, drop_at = -1;                /* TEST AID: SMO_COOP_TEST_DROP=<n> loses the n-th chunk once (a failed connection) */
+            if (drop_at < 0) drop_at = getenv("SMO_COOP_TEST_DROP") ? atoi(getenv("SMO_COOP_TEST_DROP")) : 0;
+            int lose = drop_at > 0 && ++chunks_sent == drop_at;
+            if (lose) printf("coop: TEST: chunk %d of the save is lost on purpose\n", chunks_sent);
+            if ((ok = lose ? 1 : coop_send(J.to, SAVE_CHUNK, buf, (uint32_t)(sizeof h + n), 1))) {
                 J.off += n;
                 if (J.off >= s->size) { J.fi++; J.off = 0; }
             }
@@ -295,14 +315,52 @@ static void job_step(void) {                                 /* a few chunks per
     J.next_at = now + 8;                                     /* ~64 KB every 8 ms at most */
 }
 
+/* client: the save asked for again (at most every 5 s); after the third time the player is told it may take a while */
+static void ask_again(const char *why) {
+    ULONGLONG now = GetTickCount64();
+    if (g_rx_asked && now - g_rx_asked < 5000) return;
+    g_rx_asked = now; g_rx_heard = now; g_rx_broken = 1;
+    g_rx_tries++;
+    printf("coop: the host's save is asked for again (%s, try %d)\n", why, g_rx_tries);
+    coop_send(0, SAVE_RESEND, NULL, 0, 1);
+    join_phase(1);
+    if (g_rx_tries == 3) dbg_toast("ONLINE", "The host's save is slow to arrive", "It is asked for again until it is here");
+}
+/* coop.c: the connection to who failed (Steam relay). The host starts a save on the way to who again from the start; a
+ * client receiving the host's save asks for it again. */
+void coop_save_peer_failed(uint64_t who) {
+    if (!coop_active()) return;
+    if (coop_is_host()) {
+        EnterCriticalSection(&g_cs);
+        int restart = J.active && J.to == who;
+        if (restart) { int have = 0; for (int i = 0; i < g_nsend; i++) if (g_send_to[i] == who) have = 1; if (!have && g_nsend < COOP_MAX_PLAYERS) g_send_to[g_nsend++] = who; }
+        LeaveCriticalSection(&g_cs);
+        if (restart) { printf("coop: the connection to %llx failed while its save was sent: sent again from the start\n", (unsigned long long)who); job_free(); }
+    } else if (g_join_phase == 1 || g_join_phase == 2) ask_again("the connection to the host failed");
+}
+
 /* ---- the session's events (coop.c, the network thread) */
 void coop_save_event(int ev, uint64_t who) {
     EnterCriticalSection(&g_cs);
     if (ev == COOP_EV_PLAYER_NEW && g_nsend < COOP_MAX_PLAYERS) g_send_to[g_nsend++] = who;
     if (ev == COOP_EV_ENDED) join_phase(0);
     if (ev == COOP_EV_JOINED || ev == COOP_EV_ENDED) InterlockedExchange(&g_host_loaded, 0);
-    if (ev == COOP_EV_JOINED) { g_auto_loaded = 0; g_reboot_told = 0; join_phase(1); g_rx_tries = 0; InterlockedExchange(&g_backup_wanted, 1); InterlockedExchange(&g_received, 0); InterlockedExchange(&g_ready, 0); g_slot = -1; }
-    if (ev == COOP_EV_ENDED) { InterlockedExchange(&g_ready, 0); if (coop_save_backup_active()) { InterlockedExchange(&g_restore_wanted, 1); fs_save_block(1); } g_nsend = 0; }
+    if (ev == COOP_EV_JOINED && !g_on_host_save) InterlockedExchange(&g_own_file, g_my_file);
+    if (ev == COOP_EV_JOINED) { g_kick_told = 0; g_auto_loaded = 0; g_reboot_told = 0; join_phase(1); g_rx_tries = 0; g_rx_asked = 0; g_rx_heard = GetTickCount64(); g_rx_broken = 0; InterlockedExchange(&g_backup_wanted, 1); InterlockedExchange(&g_received, 0); InterlockedExchange(&g_ready, 0); g_slot = -1; }
+    if (ev == COOP_EV_ENDED) {
+        InterlockedExchange(&g_ready, 0);
+        if (coop_save_backup_active() && !g_on_host_save) {
+            /* the host's save was never put in place: this game still plays its own file on its own save folder; the
+             * backup is not needed, and nothing this game saves has to be dropped */
+            DeleteFileA(g_active); fs_save_block(0); InterlockedExchange(&g_restore_wanted, 0);
+            printf("coop: the session ended before the host's save was loaded: your own save stays as it is\n");
+        } else if (coop_save_backup_active()) {
+            /* the host's world ends for this game too: the own save comes back and its file is loaded (sequence_hook; on
+             * the title screen title_menu_hook); until then nothing is saved onto it */
+            InterlockedExchange(&g_restore_wanted, 1); fs_save_block(1); g_kick_told = 0;
+        }
+        g_nsend = 0;
+    }
     LeaveCriticalSection(&g_cs);
 }
 void coop_save_tick(void) {                                  /* coop.c's network thread, after receiving */
@@ -340,6 +398,11 @@ void coop_save_tick(void) {                                  /* coop.c's network
         InterlockedExchange(&g_restore_wanted, 0);
     }
     if (g_received && !g_backup_wanted && coop_save_backup_active()) { InterlockedExchange(&g_received, 0); InterlockedExchange(&g_ready, 1); }
+    /* client: a save that stopped coming (nothing for 20 s while waiting or receiving) is asked for again, as long as the
+     * session lasts: a client never stays on its own save without saying so */
+    if (coop_active() && !coop_is_host() && coop_state() == 4 && (g_join_phase == 1 || g_join_phase == 2) && !g_host_loaded
+        && GetTickCount64() - g_rx_heard > 20000)
+        ask_again(g_join_phase == 2 ? "it stopped coming" : "it did not come");
 }
 
 /* ---- receiving (the network thread) */
@@ -347,10 +410,11 @@ static void on_save(uint64_t from, int type, const uint8_t *d, uint32_t n) {
     if (coop_is_host()) {                                    /* clients send only SAVE_RESEND of this range */
         if (type == SAVE_RESEND) {
             EnterCriticalSection(&g_cs);
-            int have = J.active && J.to == from;
+            int have = 0, restart = J.active && J.to == from;     /* on the way to it: the client saw a gap, from the start */
             for (int i = 0; i < g_nsend; i++) if (g_send_to[i] == from) have = 1;
             if (!have && g_nsend < COOP_MAX_PLAYERS) g_send_to[g_nsend++] = from;
             LeaveCriticalSection(&g_cs);
+            if (restart) job_free();
             printf("coop: %llx asks for the save again\n", (unsigned long long)from);
         }
         return;
@@ -361,11 +425,20 @@ static void on_save(uint64_t from, int type, const uint8_t *d, uint32_t n) {
         Begin b; memcpy(&b, d, sizeof b);
         remove_all(g_dir_host); CreateDirectoryA(g_dir_host, NULL);
         g_rx_files = g_rx_bytes = 0; g_slot = b.slot; g_rx_total = b.bytes; join_phase(2);
+        g_rx_rel[0] = 0; g_rx_off = 0; g_rx_broken = 0; g_rx_heard = GetTickCount64();
         InterlockedExchange(&g_received, 0); InterlockedExchange(&g_ready, 0);
         printf("coop: receiving the host's save (%u files, %u KB)\n", b.files, b.bytes / 1024);
     } else if (type == SAVE_CHUNK && n >= sizeof(ChunkHdr)) {
         ChunkHdr h; memcpy(&h, d, sizeof h); h.rel[sizeof h.rel - 1] = 0;
         if (strstr(h.rel, "..") || h.rel[0] == '\\' || strchr(h.rel, ':') || strchr(h.rel, '/')) return;
+        if (g_rx_broken || g_join_phase != 2) return;               /* after a gap: the rest of this sending is of no use */
+        g_rx_heard = GetTickCount64();
+        if (h.offset ? (strcmp(h.rel, g_rx_rel) || h.offset != g_rx_off) : 0) {   /* a chunk is missing before this one */
+            printf("coop: a part of the host's save is missing (%s at %u, expected %s at %u)\n", h.rel, h.offset, g_rx_rel, g_rx_off);
+            ask_again("a part went missing");
+            return;
+        }
+        snprintf(g_rx_rel, sizeof g_rx_rel, "%s", h.rel); g_rx_off = h.offset + (n - (uint32_t)sizeof h);
         char path[MAX_PATH]; snprintf(path, sizeof path, "%s\\%s", g_dir_host, h.rel);
         for (char *p = path + strlen(g_dir_host) + 1; *p; p++) if (*p == '\\') { *p = 0; CreateDirectoryA(path, NULL); *p = '\\'; }
         FILE *f = fopen(path, h.offset ? "r+b" : "wb");
@@ -377,10 +450,10 @@ static void on_save(uint64_t from, int type, const uint8_t *d, uint32_t n) {
         g_rx_bytes += n - (uint32_t)sizeof h;
     } else if (type == SAVE_END && n >= sizeof(End)) {
         End e; memcpy(&e, d, sizeof e);
+        if (g_rx_broken) return;                                     /* asked for again already */
         if (e.files != g_rx_files || e.bytes != g_rx_bytes) {
             printf("coop: the host's save came incomplete (%u of %u files, %u of %u bytes)\n", g_rx_files, e.files, g_rx_bytes, e.bytes);
-            if (g_rx_tries++ < 3) { coop_send(0, SAVE_RESEND, NULL, 0, 1); join_phase(1); }
-            else { join_phase(0); dbg_toast("ONLINE", "The host's save did not arrive", "Leave and join again"); }
+            ask_again("it came incomplete");
             return;
         }
         join_phase(3);
@@ -418,6 +491,7 @@ static void title_menu_hook(Ctx *c, void (*original)(Ctx *c)) {     /* TitleMenu
     if (g_ready && coop_active() && !coop_is_host()) {
         int r = fs_save_replace(g_dir_host);
         static int said_r; if (r && said_r++ < 3) printf("coop: the save folder cannot be replaced yet (%d)\n", r);
+        if (r == 0) InterlockedExchange(&g_on_host_save, 1);
         if (r == 0 && read_sync(c)) {
             InterlockedExchange(&g_ready, 0);
             join_phase(4);                                   /* the joining screen says which file to choose */
@@ -428,7 +502,7 @@ static void title_menu_hook(Ctx *c, void (*original)(Ctx *c)) {     /* TitleMenu
         if (fs_save_replace(dir) == 0 && read_sync(c)) {
             DeleteFileA(g_active);
             fs_save_block(0);
-            InterlockedExchange(&g_restore_wanted, 0);
+            InterlockedExchange(&g_restore_wanted, 0); InterlockedExchange(&g_on_host_save, 0);
             dbg_toast("ONLINE", "Your own save is back", "");
             printf("coop: your own save is back\n");
         }
@@ -462,23 +536,56 @@ static uint64_t nerve_object(uint64_t execute) {
     }
     return 0;
 }
+static int find_nerves(void);
+/* client, after the session ended while it played the host's save in a stage: three seconds after the toast, the own save
+ * folder comes back and the game's own reload (DestroyToReboot, as for joining) plays the file this game played before
+ * it joined (file 1 when it joined from the title screen). The game's commits stay dropped until that file plays: the
+ * reload writes the save data first, and that is still the host's progress. */
+static void leave_host_world(Ctx *c, uint64_t seq) {
+    ULONGLONG now = GetTickCount64();
+    if (g_unblock_at && now > g_unblock_at) {                /* the own file plays: its saves are written again */
+        Ctx keep; memcpy(&keep, c, sizeof keep);
+        c->x[0] = seq; c->x[1] = g_nrv_play; call_guest(c, g_is_nerve);
+        int playing = (int)(c->x[0] & 1);
+        memcpy(c, &keep, sizeof keep);
+        if (playing) { g_unblock_at = 0; fs_save_block(0); printf("coop: your own file plays again; it is saved as usual\n"); }
+    }
+    if (!g_restore_wanted || coop_active() || !g_on_host_save || !find_nerves()) return;
+    char dir[MAX_PATH];
+    if (!active_backup(dir, sizeof dir)) return;
+    Ctx keep; memcpy(&keep, c, sizeof keep);
+    c->x[0] = seq; c->x[1] = g_nrv_play; call_guest(c, g_is_nerve);
+    int playing = (int)(c->x[0] & 1);
+    memcpy(c, &keep, sizeof keep);
+    if (!playing) return;                                    /* a stage loading, a demo: when it plays */
+    if (!g_kick_told) {
+        g_kick_told = now;
+        printf("coop: the session ended: this game leaves the host's world in 3 s and loads your own save\n");
+        dbg_toast("ONLINE", "The connection to the host ended", "Your own save is loaded in 3 s");
+        return;
+    }
+    if (now - g_kick_told < 3000) return;
+    int r = fs_save_replace(dir);
+    if (r) { static int said; if (said++ < 3) printf("coop: your own save cannot be put back yet (%d)\n", r); if (r == -2) g_kick_told = now; return; }
+    int file = g_own_file >= 0 ? (int)g_own_file : 0;
+    DeleteFileA(g_active);
+    InterlockedExchange(&g_restore_wanted, 0); InterlockedExchange(&g_on_host_save, 0);
+    *(int32_t *)(uintptr_t)(seq + 1024) = file;
+    c->x[0] = seq; c->x[1] = g_nrv_reboot; call_guest(c, g_set_nerve);
+    memcpy(c, &keep, sizeof keep);
+    g_unblock_at = now + 2000;
+    join_phase(0);
+    printf("coop: your own save is back; the game loads your file %d now\n", file + 1);
+}
 static void sequence_hook(Ctx *c, void (*original)(Ctx *c)) {      /* HakoniwaSequence::update() */
     uint64_t seq = c->x[0];
+    if (g_set_nerve && g_is_nerve) leave_host_world(c, seq);
     static int test_s = -1; static ULONGLONG test_start;      /* TEST AID: SMO_TITLE_REBOOT_AT=<s>: the same way, without a session */
     if (test_s < 0) { const char *e = getenv("SMO_TITLE_REBOOT_AT"); test_s = e ? atoi(e) : 0; test_start = GetTickCount64(); }
     int test_due = test_s > 0 && GetTickCount64() - test_start > (ULONGLONG)test_s * 1000;
     if (test_due && g_reboot_told > GetTickCount64() + 1000) test_s = 0;   /* done once */
     if (((g_ready && coop_active() && !coop_is_host()) || test_due || test_s > 0) && GetTickCount64() - g_title_at > 2000 && g_set_nerve && g_is_nerve) {
-        static int looked;
-        if (!looked) {
-            looked = 1;
-            uint64_t ex_play = modapi_symbol("_ZNK12_GLOBAL__N_128HakoniwaSequenceNrvPlayStage7executeEPN2al11NerveKeeperE");
-            uint64_t ex_reboot = modapi_symbol("_ZNK12_GLOBAL__N_134HakoniwaSequenceNrvDestroyToReboot7executeEPN2al11NerveKeeperE");
-            g_nrv_play = ex_play ? nerve_object(ex_play) : 0;
-            g_nrv_reboot = ex_reboot ? nerve_object(ex_reboot) : 0;
-            printf("coop: the game's way to load another file in a stage %s\n", g_nrv_play && g_nrv_reboot ? "is known" : "was not found (the player goes to the title screen by hand)");
-            g_reboot_way = g_nrv_play && g_nrv_reboot ? 1 : -1;
-        }
+        find_nerves();
         if (g_nrv_play && g_nrv_reboot && (test_due || !test_s)) {
             Ctx keep; memcpy(&keep, c, sizeof keep);
             c->x[0] = seq; c->x[1] = g_nrv_play; call_guest(c, g_is_nerve);
@@ -501,6 +608,7 @@ static void sequence_hook(Ctx *c, void (*original)(Ctx *c)) {      /* HakoniwaSe
                 int r = test_due ? 0 : fs_save_replace(g_dir_host);
                 if (r == -2) { InterlockedExchange(&g_ready, 0); join_phase(0); printf("coop: the host's save could not be put in place\n"); dbg_toast("ONLINE", "The host's save could not be loaded", "Leave and join again"); }
                 else if (r == 0 && file >= 0) {
+                    if (!test_due) InterlockedExchange(&g_on_host_save, 1);
                     *(int32_t *)(uintptr_t)(seq + 1024) = file;
                     c->x[0] = seq; c->x[1] = g_nrv_reboot; call_guest(c, g_set_nerve);
                     memcpy(c, &keep, sizeof keep);
@@ -516,6 +624,19 @@ static void sequence_hook(Ctx *c, void (*original)(Ctx *c)) {      /* HakoniwaSe
     }
     original(c);
 }
+static int find_nerves(void) {                               /* 1: PlayStage and DestroyToReboot are known (looked up once) */
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        uint64_t ex_play = modapi_symbol("_ZNK12_GLOBAL__N_128HakoniwaSequenceNrvPlayStage7executeEPN2al11NerveKeeperE");
+        uint64_t ex_reboot = modapi_symbol("_ZNK12_GLOBAL__N_134HakoniwaSequenceNrvDestroyToReboot7executeEPN2al11NerveKeeperE");
+        g_nrv_play = ex_play ? nerve_object(ex_play) : 0;
+        g_nrv_reboot = ex_reboot ? nerve_object(ex_reboot) : 0;
+        printf("coop: the game's way to load another file in a stage %s\n", g_nrv_play && g_nrv_reboot ? "is known" : "was not found (the player goes to the title screen by hand)");
+        g_reboot_way = g_nrv_play && g_nrv_reboot ? 1 : -1;
+    }
+    return g_nrv_play && g_nrv_reboot;
+}
 static void holder_ctor_hook(Ctx *c, void (*original)(Ctx *c)) {    /* GameDataHolder::GameDataHolder(const al::MessageSystem *) */
     uint64_t self = c->x[0];
     original(c);
@@ -526,6 +647,27 @@ static void playing_file_hook(Ctx *c, void (*original)(Ctx *c)) {   /* GameDataH
     g_holder = c->x[0];
     original(c);
     InterlockedExchange(&g_my_file, id);
+    if (coop_is_host() && id != g_slot) {
+        g_slot = id;
+        if (coop_active()) coop_send(0, SAVE_SLOT, &id, 4, 1);
+    }
+}
+
+/* coop_save_drive, in a stage (the game's main thread, also offline: a client knows its own file when it joins), a few
+ * times a second: the file this game plays, asked from the
+ * game (GameDataHolder::getPlayingFileId). setPlayingFileId above is not called when a file is resumed from the title
+ * menu ("Continue"): with only the hook a client that resumed never knew it plays the host's file, and the host never
+ * told its file, so moons and coins were never shared. */
+void coop_save_file_poll(Ctx *c) {
+    static uint64_t f_get; static int looked;
+    if (!looked) { looked = 1; f_get = modapi_symbol("_ZNK14GameDataHolder16getPlayingFileIdEv"); }
+    if (!f_get || !g_holder) return;
+    Ctx keep; memcpy(&keep, c, sizeof keep);
+    c->x[0] = g_holder; call_guest(c, f_get);
+    int32_t id = (int32_t)c->x[0];
+    memcpy(c, &keep, sizeof keep);
+    if (id < 0 || id > 15) return;
+    if (id != g_my_file) InterlockedExchange(&g_my_file, id);
     if (coop_is_host() && id != g_slot) {
         g_slot = id;
         if (coop_active()) coop_send(0, SAVE_SLOT, &id, 4, 1);

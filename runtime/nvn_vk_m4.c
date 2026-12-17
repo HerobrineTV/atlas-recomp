@@ -402,6 +402,7 @@ static void workers_boost(void);
  * for every job (m4_barrier), and a draw that needs it waits at the draw. Set around the preparation's calls only; a
  * pipeline build (pipe_build) and a draw wait as before. SMO_VK_PREPWAIT=1: the preparation waits as before. */
 static __declspec(thread) int tl_nowait;
+static LONG64 g_spawn_left;
 static int prep_nowait(void) { static int on = -1; if (on < 0) on = !(getenv("SMO_VK_PREPWAIT") && atoi(getenv("SMO_VK_PREPWAIT"))); return on; }
 static VStage *stage_ensure(const SSrc *src, uint64_t hb, const uint32_t *key, uint32_t fo, int *how) {
     VStage *v, *busy;
@@ -411,7 +412,7 @@ static VStage *stage_ensure(const SSrc *src, uint64_t hb, const uint32_t *key, u
         v = vstage_find(hb, src->stage, src->code_len, key, fo, &busy);
         if (v && v->state == 2) break;
         if (!v) v = busy;
-        if (v && v->state < 2 && tl_nowait) { LeaveCriticalSection(&g_sh_lock); *how = 3; return NULL; }      /* another worker is making it (only variants_known asks so) */
+        if (v && v->state < 2 && tl_nowait) { LeaveCriticalSection(&g_sh_lock); *how = 3; return NULL; }      /* another worker is making it (variants_known and a spawned stage ask so) */
         if (v) { if (!*how) { *how = 2; workers_boost(); } while (v->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); continue; }
         v = vstage_new(hb, src->stage, src->code_len, key, fo);
         LeaveCriticalSection(&g_sh_lock);
@@ -1632,7 +1633,15 @@ static DWORD WINAPI pw_main(void *arg) {
         if (wslot < 64) { g_wk[wslot].serial = j->has[1] ? j->src[1].serial : j->has[0] ? j->src[0].serial : 0; g_wk[wslot].t0 = tk(); g_wk[wslot].kind = j->kind * 10 + (bg > 1 ? 2 : bg); }
         if (j->kind == 0) { if (j->prep == 2) job_prep(j); else job_prog(j); }
         else if (j->kind == 2) job_draw(j);
-        else if (j->kind == 3) { int how; VStage *v = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), j->key1, 0, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); if (v && v->ok && D.has_gpl && gpl_sep() && !g_offline && stage_fits_universal(v)) { int lh; stagelib_ensure(v, 0, &lh); } else if (j->cont == -7 && v && v->ok) gpl_fo_made(v); }
+        else if (j->kind == 3) { int how;
+            /* A stage spawned ahead that another worker is already translating is left to it: that worker (a program's job
+             * or another spawned one) finishes it and makes its library. On a first start many programs share a fragment
+             * stage and each spawns it: the copies waited about 140 s of worker time for one another (Cascade Kingdom start,
+             * empty cache). Not for a stage of a program without a vertex stage (cont -7): gpl_fo_made needs it made here. */
+            tl_nowait = j->cont != -7 && prep_nowait();
+            VStage *v = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), j->key1, 0, &how);
+            tl_nowait = 0;
+            if (how == 3) InterlockedIncrement64(&g_spawn_left); if (how == 1) InterlockedIncrement64(&g_w_stages); if (v && v->ok && D.has_gpl && gpl_sep() && !g_offline && stage_fits_universal(v)) { int lh; stagelib_ensure(v, 0, &lh); } else if (j->cont == -7 && v && v->ok) gpl_fo_made(v); }
         else if (j->kind == 5) { int lh; pairlib_ensure(j->lvs, j->lfs, 1, 0, &lh); }
         else if (j->kind == 6) gpl_optimise(j->pipe);
         else if (j->kind == 7) { int how, lh; VStage *v = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), j->key1, (uint32_t)j->sshade, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); if (v && v->ok && D.has_gpl && gpl_sep() && stage_fits_universal(v)) stagelib_ensure(v, 0, &lh); }      /* the stage a skipped draw waits for */
@@ -1965,7 +1974,7 @@ static void m4_report(void) {
     }
     if (D.has_gpl) printf("nvn_vk_gpl: mode %s; pipelines linked again with optimisation by the workers: %lld of %lld queued, %.0f ms of worker time\n", gpl_sep() ? "2 (a library per stage)" : "1 (a library per stage pair)", (long long)g_gpl_opt_n, (long long)g_gpl_opt_q, (double)g_gpl_opt_tk * 1000.0 / (double)fq.QuadPart);
     printf("nvn_vk_skip: shader_wait = %s; draws left out because a stage or pipeline was not ready: %lld in %lld frames (stage not ready %lld, pipeline not ready %lld)\n", skip_on() ? "skip (near a fight)" : "hold (the default)", (long long)g_skip_n, (long long)g_skip_frames, (long long)g_skip_stage, (long long)g_skip_pipe);
-    printf("nvn_vk_m4: look-ahead left out in settled frames (SMO_VK_LOOKAHEAD_IDLE): %lld batches\n", (long long)g_scan_idle_skips);
+    printf("nvn_vk_m4: look-ahead left out in settled frames (SMO_VK_LOOKAHEAD_IDLE): %lld batches; spawned stages left to the worker already making them: %lld\n", (long long)g_scan_idle_skips, (long long)g_spawn_left);
     if (g_pix_ready) printf("nvn_vk_prep: containers announced whole from the index: %lld because a pool was laid over their code, %lld because one of their programs was handed over (%lld of all these while IN A FIGHT), %lld variations queued; pools looked up: %lld found in the index, %lld not; programs handed over whose variation several files hold (no container named): %lld; header searches not made near a fight: %lld\n",
                             (long long)g_pix_ann_pool, (long long)g_pix_ann_prog, (long long)g_pix_ann_fight, (long long)g_pix_ann_vars, (long long)g_pix_pool_hit, (long long)g_pix_pool_miss, (long long)g_pix_ambiguous, (long long)g_cs_skipped);
     if (g_prep_state == 1 || g_prep_state == 2) { prep_line(g_prep_state == 2 ? "report (finished)" : "report (NOT finished)"); printf("nvn_vk_prep: fight frames that passed while it ran: %lld; times the render thread raised the workers' priority because it had to wait for one: %lld; loading-screen frames that also waited for the containers kept in memory: %lld, %.0f ms in all\n", (long long)g_prep_fight_frames, (long long)g_boosts, (long long)g_bar_keep_n, (double)g_bar_keep_tk * 1000.0 / (double)fq.QuadPart); }

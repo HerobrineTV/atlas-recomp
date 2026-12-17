@@ -128,3 +128,22 @@ finishes it; the loading screen waits for every job, a draw that needs it waits 
 before). The workers' time waiting for stage libraries went from about 40 s to 20 s; to the main menu 26.3 / 26.3 s
 against 27.1 / 27.5 s, to play 32.8 / 32.8 s against 33.6 / 34.1 s. Putting a program whose stages another worker is
 making to the end of the queue once as well brought nothing steady (26.4 / 27.5 s against 30.1 / 27.5 s) and was left out.
+
+### The first start (no shader cache)
+
+With an empty `cache/vk` the main menu came after about 90-100 s instead of 26 s: the game hands over 26,717 programs, the
+workers translate 14,944 stages (about 45 ms of CPU each, half of it in shaderc) and make 14,851 stage libraries (54 s of
+worker time), and the loading screen waits until all of it is done. Many programs share a fragment stage and each spawned
+it ahead as a job of its own; those copies waited about 140 s of worker time for the worker already translating it. They
+now leave it to that worker. To the menu 84.5 / 86.0 s against 88.7 / 93.0 s (`SMO_VK_PREPWAIT=1`), to play 94.1 / 95.0 s
+against 97.8 / 102.5 s.
+
+Measured and left as they are:
+
+- putting a program whose stages another worker is translating to the end of the queue (up to four times): 100.5 / 98.3 s
+  against 102.3 / 94.9 s;
+- not holding the loading screen for the workers (`SMO_VK_BARRIER=0`): menu at 71 s, 46 holds at draws in play
+  (271 ms in all, longest 18 ms); with the workers below normal priority and the game's handover never held as well,
+  still 71 s. What is left is the game's own loading thread: most of its time is in
+  `agl::ShaderProgramArchive::createWithOption` (82% of its samples on a first start, 46% on a normal one), game code that
+  runs as lifted.

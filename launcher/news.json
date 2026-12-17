@@ -1,5 +1,19 @@
 [
  {
+  "title": "0.9 More frames, overlays in the game's style & more shared",
+  "date": "2026-12-17",
+  "text": "Faster frames and a quicker start, pop-ups and menus that look like the game's own, and in online play gold coins and checkpoint flags are now shared too.",
+  "items": [
+   "Pop-ups, the F1 menu, the key overview and name tags drawn with the game's own textures, fonts and menu sounds, with animations; small text stays sharp, also at 4K",
+   "Overlay texts follow the game's language (German / English); the chosen language also applies to existing saves",
+   "More frames in busy scenes and a faster start: fewer waits for shaders, a quieter look-ahead, faster graphics tables",
+   "First start with an empty shader cache a few seconds faster",
+   "First build of the game about 16 % less compiler time; the time shown while it builds is now close to the real one",
+   "Online: gold coins (also those of rings and stacks) and checkpoint flags are shared; leaving and coin sharing fixed",
+   "Fullscreen: a double-click no longer leaves it; the title screen shows the version"
+  ]
+ },
+ {
   "title": "0.8 Co-op: joining, shared world & a nicer look",
   "date": "2026-12-17",
   "text": "Joining an online game is clearer and safer: a joining screen, the host's save always arrives complete, and a player who joins in the middle of a level switches to the host's game by itself. Moons, multi moons, purple coins and broken objects are now shared.",

@@ -15,11 +15,37 @@ system are re-implemented by this project's runtime.
 > Unofficial fan project, not affiliated with or endorsed by Nintendo. *Super Mario Odyssey* is named only to say which
 > game this works with: bring your own copy.
 
-**Multiplayer (planned):** Multiplayer uses Valve's public Steamworks test app (AppID 480, "Spacewar") for lobbies and
+**Multiplayer (in progress):** Multiplayer uses Valve's public Steamworks test app (AppID 480, "Spacewar") for lobbies and
 networking. This project has no Steam app of its own and is not affiliated with or endorsed by Valve. Steam will show
 you as playing "Spacewar". This will be removed upon request by Valve. See [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 
-## Status (October 2026)
+## Screenshots
+
+The launcher, `Atlas Recomp.exe` (the pictures show only the project's own window; nothing of the game):
+
+| | |
+|---|---|
+| ![The launcher's start page](docs/screenshots/launcher-start.jpg) | ![Choosing the folder with your own game files](docs/screenshots/launcher-game-files.jpg) |
+| **Start:** play, the news of each release, play time, mods and the shader cache at a glance | **First start:** choose the folder with your own decrypted game files; the game is built from them on your PC |
+| ![Display settings](docs/screenshots/launcher-display.jpg) | ![Graphics settings](docs/screenshots/launcher-graphics.jpg) |
+| **Display:** window or fullscreen, render resolution, VSync, frame generation, engine interpolation, the performance overlay | **Graphics:** renderer, texture filtering, shader handling, a profile for weak GPUs, the graphics card |
+
+## What you get
+
+- **The game as a native Windows program**, built on your PC from your own copy: 60 fps paced like the console, more
+  pictures a second with frame generation (NVIDIA RTX 30 and later) or the experimental engine interpolation, higher
+  render resolutions, Vulkan, a window or fullscreen, keyboard and mouse (every key can be changed) or any pad.
+- **A launcher** that installs what the build needs, builds the game once (its first build takes about 4 to 5 minutes
+  on a 16-thread PC, longer with fewer cores; a little more when the game files are on another drive, as they are
+  copied), updates itself from this repository's releases, and has a save editor with backups, a mod browser
+  (GameBanana: files that replace game data, and Switch code mods converted for the PC) and all settings.
+- **Co-op (in progress):** host or join over Steam or the local network; everyone plays their own character in the
+  same level, with the host's save shared and your own kept safe. Moons, coins (purple and gold), broken objects and
+  checkpoint flags are shared; everyone follows the host to another kingdom. See [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
+- **Overlays in the game's own style:** pop-ups, the F1 menu (amiibo, performance, settings), the key overview and
+  name tags, drawn at run time from the game's own textures, fonts and menu sounds read from your files.
+
+## Status (December 2026)
 
 Early, not finished: played by hand up to Cascade Kingdom's first checkpoint, the start checked with scripted input.
 What is written here was measured on the development PC (Windows 11, RTX 4090); where something was not checked, it
@@ -45,7 +71,7 @@ says so. The table is version 1.0.0; the 1.4.1 update builds and runs too, and w
 | System calls | every system call the game made in the tested scenes is implemented (321 of 321 in the scripted Cap Kingdom run, 294 of 294 in the Ruined Kingdom); `SMO_IMPORT_SELFTEST=1` checks the implementations added from a list of the game's imports rather than from play (0 failures) |
 | Controllers | keyboard, XInput, and any pad through SDL3 (hot-plug, 8 players, remapping file, rumble, gyro): passes its automated tests with virtual devices (51 of 51); played by hand with an Xbox One controller; other physical pads not tried |
 | Save data | journalled like the console's (two-phase commit); the game's autosave and Resume work |
-| Speed | 60 fps, paced to a 60 Hz clock. At Cascade Kingdom's first checkpoint 59.8-60.0 fps in every 300-frame window for two minutes (1% lows 52.7-57.4 fps), also while a web browser keeps most of a CPU core busy and two or four more processes each keep one busy (`tools/dev/cpuload.py`); before, the browser alone brought it to 56.4-59.8 fps per window. Scripted Cap Kingdom run, with a screenshot every 300 frames: 59.5 fps on average once play begins, 59.4-59.7 in Bonneton, 59.0-59.6 in Top-Hat Tower; lowest 48.6 while the tower stage loads (before: 26-42 fps until Cappy joins, then about 13). Measured on the development PC only |
+| Speed | How many frames the PC could make: the Cascade Kingdom benchmark of [docs/PERFORMANCE.md](docs/PERFORMANCE.md) runs the game at double speed and reaches about 114 fps on average, the heaviest view about 94-102 fps (development PC). In play: 60 fps, paced to a 60 Hz clock. At Cascade Kingdom's first checkpoint 59.8-60.0 fps in every 300-frame window for two minutes (1% lows 52.7-57.4 fps), also while a web browser keeps most of a CPU core busy and two or four more processes each keep one busy (`tools/dev/cpuload.py`); before, the browser alone brought it to 56.4-59.8 fps per window. Scripted Cap Kingdom run, with a screenshot every 300 frames: 59.5 fps on average once play begins, 59.4-59.7 in Bonneton, 59.0-59.6 in Top-Hat Tower; lowest 48.6 while the tower stage loads (before: 26-42 fps until Cappy joins, then about 13). Measured on the development PC only |
 | Online | not available (the network services answer as an offline console) |
 | amiibo | F1, or both stick buttons on a pad (`controllers.ini` `[hotkeys]`), opens a menu drawn like the game's pause menu, from the game's own layout textures, fonts and texts: the 91 amiibo the game has names for, in its language. The game waits while it is open; A puts the chosen amiibo on a virtual NFC reader, and if the game is waiting for one (its amiibo mode, the amiibo NPC's prompt) → is held for you until it has read it. Checked in Cascade Kingdom with scripted input: Mario (the game runs its invincibility help), Peach (a Life-Up Heart), Bowser (its coin help), Luigi (coins); chosen in the game's own pause menu, the amiibo waits on the reader until → is held. The amiibo NPC's prompt was not tried |
 
@@ -94,13 +120,10 @@ Checked on 1.4.1 so far:
 - Play with other physical controllers (PlayStation, Switch Pro), other GPUs (AMD, Intel).
 - 1.4.1: checks of what the update adds (Balloon World, the Snapshot Mode filters, the Labo VR mode) and of the amiibo
   menu.
-- Co-op (Steam, see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md)):
-  - The host shares their save file with every client on joining, so everyone has the same progress.
-  - A client's own save stays safe in a backup folder the whole time. After any crash or disconnect during co-op, it
-    is restored automatically.
-  - Achievements in co-op: the host's achievements and progress go to the clients and update live. Clients keep them in
-    a dummy save named "COOP", which is shared again on every join and is therefore the same across all co-op
-    sessions. Only the host uses the achievements of the loaded save.
+- Co-op (see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md)): sessions, the shared save, the other players in the level and
+  the shared world (moons, coins, broken objects, checkpoint flags) work; still to come are the Odyssey's state,
+  notices for missing mods and other versions, and game modes such as hide and seek.
+- A shorter first build when the game files are on another drive (reading them in place instead of copying them).
 - Engine interpolation as a third choice next to frame generation: more than 60 really rendered pictures with the
   logic at 60, so the game's speed is unchanged ([docs/INTERPOLATION.md](docs/INTERPOLATION.md): the analysis and the plan).
 - Switch code mods: exlaunch mods, mods with several modules, other game versions.

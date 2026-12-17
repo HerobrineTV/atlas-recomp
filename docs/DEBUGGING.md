@@ -113,6 +113,17 @@ The end of every log has the counts that tell whether a run was healthy:
   the render thread), `SMO_VK_VTXGROW=0` (vertex streams are copied only as far as the range the game bound, even when
   the draw reads further; `SMO_VK_VTXCHECK=1` logs each kind of draw that does). `SMO_PRESENT_ASYNC=1` lets the present not wait for the render thread (one frame in flight);
   `SMO_VK_OCC_LOG=1` logs the conditional renders that had to wait for an occlusion result.
+  `SMO_TEXFIN_SYNC=1`: nvnTextureFinalize and the texture and sampler pool registrations wait for everything queued for the
+  render thread before them, as before 2026-12 (by default they go into its queue in order and the game's main thread goes
+  on; see tests/perf_cascade.py below). `SMO_VK_SMPHASH=0` finds a draw's Vulkan samplers by searching the list of all made
+  so far, as before 2026-12 (by default a hash of the sampler's 48 bytes).
+- `tests\perf_cascade.py <run name> --save <save folder>` is the frame-rate benchmark: a copy of the save warped to Cascade
+  Kingdom, `tests\perf_cascade.seq` played at `SMO_SPEED=2` (the game is not held at 60, so the frame rate is what the PC
+  can do, up to 120), and a table per 300 frames of the frame rate, the GPU's time, the render thread's replay and the
+  time the main thread waited for the render thread. `--env SMO_TEXFIN_SYNC=1` measures the old way with the same exe;
+  `--check-only --compare <run>` compares logs. Results and where the time goes: [PERFORMANCE.md](PERFORMANCE.md).
+- `SMO_JOBLOG=<frame>` logs the jobs the game's threads queued for the render thread in three frames from that one; a job
+  without a name is printed with its address in the exe (`job exe+0x...`, the linker map names it).
 
 ## Memory
 

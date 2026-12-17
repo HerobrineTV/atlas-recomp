@@ -130,6 +130,7 @@ METHODS = {
     'url': _url,
     'cache.clear': _cache_clear,
     'update.check': lambda: U.check(),
+    'update.check_start': lambda: U.check_at_start(bool(L.settings().get('update_check', True))),
     'update.state': lambda: dict(U.state(), version=U.version(), game_files=L.settings().get('game_files', '')),
     'update.done': lambda: U.done_rebuild(),
 }

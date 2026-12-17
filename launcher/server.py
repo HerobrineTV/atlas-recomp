@@ -110,6 +110,7 @@ def settings():
     s.setdefault('version', BASE_VERSION)
     s.setdefault('ui_language', 'en')
     s.setdefault('button_prompts', 'auto')
+    s.setdefault('update_check', True)                 # look for a newer release at the start (launcher/updater.py)
     s.setdefault('engine_hz', '0')                    # engine interpolation (experimental): 0 off, else pictures a second            # the game's button prompts: auto | keyboard | controller
     s.setdefault('vulkan_sdk', next((os.path.join('C:\\VulkanSDK', v) for v in sorted(os.listdir('C:\\VulkanSDK'), reverse=True)), '') if os.path.isdir('C:\\VulkanSDK') else '')
     return s
@@ -309,7 +310,7 @@ def set_setting(group, key, value):
             if value not in ('auto', 'keyboard', 'controller'):
                 raise ValueError('unknown prompt mode %s' % value)
             s[key] = value
-        elif key in ('skip_movies', 'close_on_play'):
+        elif key in ('skip_movies', 'close_on_play', 'update_check'):
             s[key] = value.lower() in ('1', 'true', 'on', 'yes')
         elif key == 'ui_language':
             if value not in ('en', 'de'):

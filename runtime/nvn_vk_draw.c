@@ -1115,10 +1115,35 @@ static VkImageView vt_view(VTex *vt, const EView *e, int dim, int attach) {
 static struct { SamplerParams p; VkSampler s; } g_smp[2048];
 static int g_nsmp;
 static VkSampler g_smp_default;
+/* Perf (Cascade Kingdom, 2026-12): every texture a draw samples looked its sampler up by comparing the 48 bytes with each
+ * of the ~70 made so far, about 5 % of the render thread. A hash of the bytes (the same bytes memcmp compares) indexes
+ * them now; SMO_VK_SMPHASH=0 searches the list as before. */
+#define SMP_HASH 4096
+static int16_t g_smp_hash[SMP_HASH];               /* index + 1 into g_smp, 0 = empty; open addressing */
+static int g_smp_hash_on = -1;
+static uint32_t smp_hash(const SamplerParams *p) {
+    const uint8_t *b = (const uint8_t *)p;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < sizeof *p; i++) h = (h ^ b[i]) * 16777619u;
+    return h;
+}
+static VkSampler sampler_make(const SamplerParams *p);
 static VkSampler sampler_get(const SamplerParams *p) {
+    if (g_smp_hash_on < 0) g_smp_hash_on = !getenv("SMO_VK_SMPHASH") || atoi(getenv("SMO_VK_SMPHASH"));
+    if (!g_smp_hash_on) {
+        for (int i = 0; i < g_nsmp; i++) if (!memcmp(&g_smp[i].p, p, sizeof *p)) return g_smp[i].s;
+        return sampler_make(p);
+    }
+    uint32_t h = smp_hash(p) & (SMP_HASH - 1);
+    for (int k; (k = g_smp_hash[h]) != 0; h = (h + 1) & (SMP_HASH - 1))
+        if (!memcmp(&g_smp[k - 1].p, p, sizeof *p)) return g_smp[k - 1].s;
+    VkSampler s = sampler_make(p);
+    g_smp_hash[h] = (int16_t)g_nsmp;               /* sampler_make appended it: index g_nsmp - 1, stored + 1 */
+    return s;
+}
+static VkSampler sampler_make(const SamplerParams *p) {
     static const VkSamplerAddressMode wrap[8] = {VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE,
                                                  VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
-    for (int i = 0; i < g_nsmp; i++) if (!memcmp(&g_smp[i].p, p, sizeof *p)) return g_smp[i].s;
     VkSamplerCreateInfo ci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     VkSamplerCustomBorderColorCreateInfoEXT cb = {VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
     VkSamplerReductionModeCreateInfo red = {VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO};

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Avalonia;
@@ -26,7 +27,7 @@ public partial class MainWindow
             return;
         }
         await SetupDialog(false);
-        var info = await Quiet("update.check");
+        var info = await Quiet("update.check_start");   // off in Settings → Info: nothing is asked
         if (info != null && info.B("available") && !overlay.IsVisible)
             UpdateDialog(info);
     }
@@ -91,7 +92,8 @@ public partial class MainWindow
             {
                 var r = await B!.CallWithProgress("update.install", null, o =>
                 {
-                    msg.Text = T((string?)o["text"] ?? "");
+                    var args = o["args"] is JsonArray a ? a.Select(x => (object?)x?.ToString()).ToArray() : [];
+                    msg.Text = T((string?)o["text"] ?? "", args);
                     if (o["frac"] is JsonNode f) bar.Value = f.GetValue<double>();
                 });
                 msg.Text = "✓ " + T("Installed. Atlas Recomp starts again…");
@@ -101,7 +103,8 @@ public partial class MainWindow
             }
             catch (Exception e)
             {
-                msg.Text = e.Message;
+                msg.Text = UpdateErr(e.Message);
+                msg.Classes.Set("good", false);
                 msg.Classes.Set("bad", true);
                 go.IsEnabled = later.IsEnabled = true;
             }
@@ -120,6 +123,14 @@ public partial class MainWindow
             var info = await Try("update.check");
             if (info == null) return;
             if (info.B("available")) UpdateDialog(info);
-            else Toast(info.S("error") != "" ? T(info.S("error")) : T("Atlas Recomp is up to date ({0}).", info.S("current")));
+            else Toast(info.S("error") != "" ? UpdateErr(info.S("error")) + (info.S("detail") != "" ? " (" + info.S("detail") + ")" : "")
+                                             : T("Atlas Recomp is up to date ({0}).", info.S("current")));
         }));
+
+    /// <summary>An updater error in the chosen language: its fixed text is translated, a detail in brackets at the end stays.</summary>
+    static string UpdateErr(string m)
+    {
+        int i = m.EndsWith(')') ? m.LastIndexOf(" (", StringComparison.Ordinal) : -1;
+        return i > 0 ? T(m[..i]) + m[i..] : T(m);
+    }
 }

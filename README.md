@@ -130,6 +130,16 @@ from your package manager, and fetches the rest like the Windows installer: clan
 shaderc for Windows, SDL3, WebView2), then the launcher `Atlas Recomp` opens. The game builds with the same steps, as a
 Windows program, and starts with Wine or Proton.
 
+**Updates:** at its start the launcher asks this repository's GitHub Releases for the newest version (Settings → Info
+turns that off; "Check for updates" there looks at any time). A newer one is shown with its release notes; "Update now"
+downloads the release zip, checks it (SHA-256, the zip's entries, the version inside) and only then replaces the
+program's own files, then restarts. A file it could not write brings every replaced one back. Your saves,
+`build/config/graphics.ini` and the rest of `build/`, the launcher's settings in `launcher/data/`, installed mods,
+`.venv/` and `deps/` are never touched, and a release holds no game data. Without internet the launcher simply starts.
+In a git checkout the launcher does not update itself: use `git pull`. For a release, `launcher/version.txt` must name
+the tag's version and the zips come from `tools/dev/pack.py` (`--linux` for Linux); `python tests/updater_check.py`
+checks the updater (`--live` also against the newest real release, on a copy).
+
 [`BUILDING.md`](BUILDING.md) has the details. By hand, from a fresh clone:
 
 ```bat

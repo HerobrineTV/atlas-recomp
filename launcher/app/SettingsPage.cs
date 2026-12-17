@@ -212,6 +212,7 @@ public partial class MainWindow
                     Group("About this project", new Border { Padding = new Thickness(6, 8), Child = V(8, Text(T(LegalNintendo), "legal"), Text(T(LegalValve), "legal")) }),
                     Group("Info",
                         UpdateRow(St.S("launcher_version")),
+                        Row("Look for updates at the start", "Asks GitHub for the newest release; without internet the launcher simply starts", SwSet("launcher", "update_check", "true", "false")),
                         Row("Game version", "", Text(St.S("version"), "h3")),
                         Row("Play time", T("{0} sessions, last played {1}", St.D("sessions"), FmtDate(St.D("last_played"))), Text(FmtTime(St.D("playtime_s")), "h3")),
                         Row("Game log", "What the game wrote at its last start (shaders, loading pauses, errors); the start before is play.prev.log",

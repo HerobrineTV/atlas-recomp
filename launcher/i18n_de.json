@@ -469,5 +469,19 @@
  "No release found (yet).": "(Noch) kein Release gefunden.",
  "installed {0}": "installiert am {0}",
  "Earlier (lower priority)": "Nach oben (niedrigere Priorität)",
- "Later (higher priority)": "Nach unten (höhere Priorität)"
+ "Later (higher priority)": "Nach unten (höhere Priorität)",
+ "Look for updates at the start": "Beim Start nach Updates suchen",
+ "Asks GitHub for the newest release; without internet the launcher simply starts": "Fragt GitHub nach dem neuesten Release; ohne Internet startet der Launcher einfach normal",
+ "Downloading {0} of {1} MB": "Wird heruntergeladen: {0} von {1} MB",
+ "Checking": "Wird geprüft",
+ "GitHub did not answer as expected.": "GitHub hat nicht wie erwartet geantwortet.",
+ "GitHub is not reachable.": "GitHub ist nicht erreichbar.",
+ "The download broke off: nothing was changed. Please try again.": "Der Download ist abgebrochen: Es wurde nichts geändert. Bitte versuch es noch einmal.",
+ "The download is incomplete: nothing was changed. Please try again.": "Der Download ist unvollständig: Es wurde nichts geändert. Bitte versuch es noch einmal.",
+ "The download does not match its checksum: nothing was changed. Please try again.": "Der Download passt nicht zu seiner Prüfsumme: Es wurde nichts geändert. Bitte versuch es noch einmal.",
+ "The release zip is not an Atlas Recomp package.": "Das Release-Zip ist kein Atlas-Recomp-Paket.",
+ "The release zip is damaged: nothing was changed. Please try again.": "Das Release-Zip ist beschädigt: Es wurde nichts geändert. Bitte versuch es noch einmal.",
+ "The release zip does not hold the version it is named for: nothing was changed.": "Das Release-Zip enthält nicht die Version, für die es steht: Es wurde nichts geändert.",
+ "The update could not be installed, the previous version is back.": "Das Update ließ sich nicht installieren, die vorherige Version ist wiederhergestellt.",
+ "This copy is a git checkout: update it with git (git pull), not here.": "Diese Kopie ist ein Git-Checkout: Aktualisiere sie mit Git (git pull), nicht hier."
 }

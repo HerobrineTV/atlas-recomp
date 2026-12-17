@@ -1,5 +1,17 @@
 [
  {
+  "title": "0.7.1 Safer updates & faster Cascade Kingdom",
+  "date": "2026-12-17",
+  "text": "The launcher's updater checks a release fully before it changes anything and puts everything back if a step fails. The game's main thread no longer waits for the render thread when the game makes its render targets again each frame.",
+  "items": [
+   "Updates: the download is checked (SHA-256, every entry, the version inside) before any file is replaced; a failed step brings the previous version back",
+   "Your saves, graphics.ini, settings, mods and the built game are never touched by an update",
+   "Settings -> Info: turn the update check at the start off; without internet the launcher simply starts",
+   "Performance: about 86-92 -> 105 fps in Cascade Kingdom (capacity test), the heaviest view 58-61 -> 72",
+   "Faster sampler lookup in the Vulkan renderer"
+  ]
+ },
+ {
   "title": "0.7 Linux & first release",
   "date": "2026-12-03",
   "text": "The first release. Atlas Recomp now also builds and runs on Linux (with Wine or Proton), and the game window shows Cappy, read from your own game files.",

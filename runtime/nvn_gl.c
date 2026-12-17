@@ -3791,7 +3791,8 @@ static void joblog(void (*fn)(void *), LONG64 t) {
     if (!freq) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); freq = f.QuadPart; }
     printf("joblog: frame %lld t=%.3f ms thread %lu %s%c", (long long)g_joblog_cur, (double)(t % (freq * 100)) * 1000.0 / (double)freq, (unsigned long)GetCurrentThreadId(),
            fn == job_submit ? "SubmitCommands" : fn == job_present ? "PresentTexture" : fn == job_fence ? "FenceSync" : fn == job_sync_wait ? "SyncWait" : fn == job_flush ? "Flush" :
-           fn == job_finish ? "Finish" : "other", 10);
+           fn == job_finish ? "Finish" : "other", ' ');
+    printf("(job exe+0x%llx)%c", (unsigned long long)((uintptr_t)fn - (uintptr_t)GetModuleHandleA(NULL)), 10);      /* the map names "other" */
 }
 static void job_present(void *arg) {
     pair_off();
@@ -4305,10 +4306,20 @@ static void spool_initialize(Ctx *c) {                 /* (pool, memoryPool, off
     sp->used = calloc((size_t)sp->count + 1, 1);
     RET(1);
 }
+typedef struct { SamplerPool *sp; uint32_t id; SamplerParams p; } SpRegJob;
+static void spool_register_job(void *arg) {           /* see tpool_register_job */
+    SpRegJob *j = arg;
+    AcquireSRWLockExclusive(&g_pool_lock);
+    j->sp->e[j->id] = j->p;
+    j->sp->used[j->id] = 1;
+    ReleaseSRWLockExclusive(&g_pool_lock);
+}
+static int texfin_sync(void);
 static void spool_register(Ctx *c) {                   /* (pool, id, sampler) or (pool, id, samplerBuilder): same contents */
-    gl_barrier();
+    if (texfin_sync()) gl_barrier();
     SamplerPool *sp = hobj(A0, K_SPOOL);
     if (!sp || (uint32_t)A1 >= (uint32_t)sp->count || !A2) return;
+    if (!texfin_sync()) { SpRegJob j; j.sp = sp; j.id = (uint32_t)A1; memcpy(&j.p, P(A2), sizeof j.p); gl_post(spool_register_job, &j, sizeof j); return; }
     AcquireSRWLockExclusive(&g_pool_lock);
     memcpy(&sp->e[(uint32_t)A1], P(A2), sizeof(SamplerParams));
     sp->used[(uint32_t)A1] = 1;
@@ -4398,10 +4409,55 @@ static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
                             t->b.format, t->b.target, (void *)t->mem, t->b.levels, t->b.depth, t->b.samples, t->b.flags, (unsigned long long)t->storage, (long long)g_st.frames, (unsigned long long)c->x[30]);
     RET(1);
 }
+/* Perf (Cascade Kingdom, 2026-12): agl::utl::DynamicTextureAllocator makes the frame's temporary render targets again in
+ * every frame (al::RenderVariables::allocDepthBuffer -> TextureData::setCompSelDefault: finalize + initialize), and the
+ * gl_barrier that used to start tex_finalize made the game's main thread wait each time until the render thread had
+ * replayed everything queued before, the whole previous frame: 43% of the main thread's time in the kingdom's first view,
+ * the two threads taking turns instead of working side by side. What the barrier protected is the host record: queued
+ * command lists name it by its host pointer (cmd_targets and the others resolve the handle when recording) and the replay
+ * skips dead textures. So the host-side part of the finalize now runs as a job in the render thread's queue, after the
+ * commands queued before it, as the barrier ordered it; what the game can see (the handle word of its NVNtexture, the
+ * debug label, the slot number read from the copy) is still done or read here, before the game reuses the object.
+ * SMO_TEXFIN_SYNC=1: the barrier as before. */
+typedef struct { Tex *t; int32_t id; int own; } TexFinJob;
+static void tex_finalize_own_job(void *arg) {
+    Tex *t = ((TexFinJob *)arg)->t;
+    InterlockedExchange(&t->dead, 1);
+    tp_remove(t);
+    defer_free(K_TEX, t);
+}
+static void tex_finalize_copy_job(void *arg) {
+    TexFinJob *j = arg;
+    int released = 0;
+    AcquireSRWLockExclusive(&g_pool_lock);
+    for (int i = 0; i < g_ntpools && !released; i++) {
+        TexPool *tp = g_tpools[i];
+        if ((uint32_t)j->id < (uint32_t)tp->count && tp->e[j->id].tex == j->t && tp->e[j->id].held) { pool_ent_release(&tp->e[j->id]); released = 1; }
+    }
+    ReleaseSRWLockExclusive(&g_pool_lock);
+    InterlockedIncrement64(released ? &g_slot_releases : &g_slot_unknown);
+}
+static int texfin_sync(void) { static int on = -1; if (on < 0) on = (getenv("SMO_TEXFIN_SYNC") && atoi(getenv("SMO_TEXFIN_SYNC"))) || !gl_async_on(); return on; }
 static void tex_finalize(Ctx *c) {
-    gl_barrier();
+    if (texfin_sync()) gl_barrier();
     Tex *t = hobj(A0, K_TEX);
     if (!t) return;
+    if (!texfin_sync()) {
+        TexFinJob j = {t, -1, 0};
+        if (A0 != t->guest) {
+            __try { j.id = (int32_t)rd32(A0 + 0xc0); j.own = rd8(A0 + 0xc4) & 1; } __except (1) { j.own = 0; }
+            if (texlog_on()) printf("texlog: finalize of a copy %llx (host %p belongs to %llx): copy cleared only; slot %d (released in order on the render thread), frame %lld (caller %llx)\n",
+                                    (unsigned long long)A0, (void *)t, (unsigned long long)t->guest, (int)j.id, (long long)g_st.frames, (unsigned long long)c->x[30]);
+            wr32(A0 + 8, 0);
+            if (j.own && j.id >= 0) gl_post(tex_finalize_copy_job, &j, sizeof j);
+            return;
+        }
+        if (texlog_on()) printf("texlog: finalize %llx host %p %dx%d fmt 0x%x mem %p (caller %llx)\n", (unsigned long long)A0, (void *)t, t->b.width, t->b.height, t->b.format, (void *)t->mem, (unsigned long long)c->x[30]);
+        wr32(A0 + 8, 0);
+        nvn_label_drop(A0);
+        gl_post(tex_finalize_own_job, &j, sizeof j);
+        return;
+    }
     /* SMO port: an NVNtexture copied byte for byte (agl::driver::NVNtexture_ copies, main 0x777c1c finalizes the copy in its
      * destructor) carries our host pointer too. On the console finalizing a copy invalidates only that copy: the texture,
      * and every descriptor already registered in a texture pool, stay valid. So only the object that made the host
@@ -4500,14 +4556,32 @@ static void tpool_initialize(Ctx *c) {                 /* (pool, memoryPool, off
     ReleaseSRWLockExclusive(&g_pool_lock);
     RET(1);
 }
+/* Perf (Cascade Kingdom, 2026-12): pool entries are read only by the render thread, when it replays the commands
+ * (nvn_front_handle, resolve_handle), so a registration need not wait for everything queued before it (gl_barrier: once
+ * or more a frame, for the temporary render targets agl registers again in every frame); what it names is read here
+ * (texture, view, sampler), and the entry is written by a job in the queue's order, after the commands queued before
+ * it, as the barrier ordered it. SMO_TEXFIN_SYNC=1: the barrier as before. */
+typedef struct { TexPool *tp; uint32_t id; TexPoolEnt e; uint64_t pool, tex; long long frame; } TpRegJob;
+static void tpool_register_job(void *arg) {
+    TpRegJob *j = arg;
+    TexPoolEnt e = j->e;
+    AcquireSRWLockExclusive(&g_pool_lock);
+    pool_ent_release(&j->tp->e[j->id]);
+    if (e.tex) { e.held = 1; e.tex->nslots++; e.tex->nregs++; }
+    j->tp->e[j->id] = e;
+    ReleaseSRWLockExclusive(&g_pool_lock);
+    if (texlog_on() && e.tex) printf("texlog: register pool %llx slot %u <- %llx host %p %dx%d fmt 0x%x entries %d frame %lld (in order on the render thread)\n", (unsigned long long)j->pool, j->id, (unsigned long long)j->tex, (void *)e.tex,
+                                     e.tex->b.width, e.tex->b.height, e.tex->b.format, e.tex->nslots, j->frame);
+}
 static void tpool_register(Ctx *c) {                   /* (pool, id, texture, view) */
-    gl_barrier();
+    if (texfin_sync()) gl_barrier();
     TexPool *tp = hobj(A0, K_TPOOL);
     TexPoolEnt e;
     if (!tp || (uint32_t)A1 >= (uint32_t)tp->count) return;
     memset(&e, 0, sizeof e);
     e.tex = hobj(A2, K_TEX);
     if (A3) memcpy(&e.view, P(A3), sizeof e.view);
+    if (!texfin_sync()) { TpRegJob j = {tp, (uint32_t)A1, e, A0, A2, (long long)g_st.frames}; gl_post(tpool_register_job, &j, sizeof j); return; }
     AcquireSRWLockExclusive(&g_pool_lock);
     pool_ent_release(&tp->e[(uint32_t)A1]);             /* registered over: the texture there before loses this entry */
     if (e.tex) { e.held = 1; e.tex->nslots++; e.tex->nregs++; }

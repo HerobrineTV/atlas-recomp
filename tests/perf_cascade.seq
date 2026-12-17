@@ -1,0 +1,17 @@
+# Cascade Kingdom benchmark (tests/perf_cascade.py runs it): a save warped to WaterfallWorldHomeStage is resumed from the
+# title menu; when play begins the run stands still, turns the camera, runs a little and turns the camera back, the same
+# way every time (steps counted in polls, one per frame, so the speed of the run does not change what it shows).
+
+# Resume from the title menu; press A until the stage plays (a talk on arrival goes on)
+@until-nerve:MenuSelectPartsNrvSelect:Z/30 60:Z
+@until-nerve:StageSceneNrvPlay:Z/45
+
+# A: settle, then stand at the start point looking at the waterfall (the heaviest view: about 1100 draws a frame)
+300
+600
+# B: turn the camera right for 720 polls
+1:6/720 120
+# C: run forward twice
+1:u/240 60 1:u/240 120
+# D: turn the camera left for 600 polls, then wait
+1:4/600 300

@@ -430,6 +430,81 @@ void ui_draw_edges(UiImage *dst, UiXf xf, float x0, float y0, float x1, float y1
     float fpx = fabsf(du) / (kx > 0 ? kx : 1), fpy = fabsf(dv) / (ky > 0 ? ky : 1);
     int nsx = fpx > 1.5f ? (int)ceilf(fpx) : 1, nsy = fpy > 1.5f ? (int)ceilf(fpy) : 1;
     if (nsx > 4) nsx = 4; if (nsy > 4) nsy = 4;
+    if (xf.b == 0 && xf.d == 0 && nsx == 1 && nsy == 1 && bx1 - bx0 <= 4096 && bx1 > bx0) {
+        /* the common case (boxes, panels, most letters): not turned and not made much smaller. What depends only on the
+         * column or only on the row is worked out once, and a part of src that is one colour throughout (the middle of a
+         * stretched window) is not sampled at all */
+        float cole[4096], cf[4096]; int ci0[4096], ci1[4096];
+        int nx = bx1 - bx0;
+        for (int i = 0; i < nx; i++) {
+            float lx = ia * ((float)(bx0 + i) + 0.5f - xf.c);
+            float el = edges & UI_EDGE_LEFT ? clamp01((lx - x0) * kx + 0.5f) : (float)(lx >= x0), er = edges & UI_EDGE_RIGHT ? clamp01((x1 - lx) * kx + 0.5f) : (float)(lx < x1);
+            cole[i] = el < er ? el : er;
+
+            if (src) {
+                float tu = u0 + (lx - x0) * du - 0.5f; int ix = (int)floorf(tu);
+                cf[i] = tu - (float)ix;
+                ci0[i] = ix < 0 ? 0 : ix >= src->w ? src->w - 1 : ix; ci1[i] = ix + 1 < 0 ? 0 : ix + 1 >= src->w ? src->w - 1 : ix + 1;
+            }
+        }
+        int uniform = 0; float ur = 1, ug = 1, ub = 1, ua = 1;
+        if (src) {                                        /* is the sampled part of src one colour? */
+            int ax0 = (int)floorf(fminf(u0, u1)) - 1, ax1 = (int)ceilf(fmaxf(u0, u1)) + 1, ay0 = (int)floorf(fminf(v0, v1)) - 1, ay1 = (int)ceilf(fmaxf(v0, v1)) + 1;
+            if (ax0 < 0) ax0 = 0; if (ay0 < 0) ay0 = 0; if (ax1 > src->w) ax1 = src->w; if (ay1 > src->h) ay1 = src->h;
+            if (ax1 > ax0 && ay1 > ay0 && (long)(ax1 - ax0) * (ay1 - ay0) <= 16384) {
+                int c = src->ch; const uint8_t *f = src->px + ((size_t)ay0 * src->w + ax0) * c;
+                uniform = 1;
+                for (int y = ay0; y < ay1 && uniform; y++)
+                    for (int x = ax0; x < ax1; x++) if (memcmp(src->px + ((size_t)y * src->w + x) * c, f, (size_t)c)) { uniform = 0; break; }
+                if (uniform) {
+                    if (c == 1) { ua = f[0] / 255.0f; ur = ug = ub = ua; }
+                    else { ur = f[0] / 255.0f; ug = f[1] / 255.0f; ub = f[2] / 255.0f; ua = f[3] / 255.0f; }
+                }
+            }
+        }
+        const float inv = 1.0f / 255.0f;
+        for (int Y = by0; Y < by1; Y++) {
+            float ly = ie * ((float)Y + 0.5f - xf.f);
+            float eb = edges & UI_EDGE_BOTTOM ? clamp01((ly - y0) * ky + 0.5f) : (float)(ly >= y0), et = edges & UI_EDGE_TOP ? clamp01((y1 - ly) * ky + 0.5f) : (float)(ly < y1);
+            float rowe = eb < et ? eb : et;
+            if (rowe <= 0.0f) continue;
+            const uint8_t *r0 = NULL, *r1 = NULL; float fy = 0;
+            if (src && !uniform) {
+                float tv = v0 + (y1 - ly) * dv - 0.5f; int iy = (int)floorf(tv);
+                fy = tv - (float)iy;
+                int y0i = iy < 0 ? 0 : iy >= src->h ? src->h - 1 : iy, y1i = iy + 1 < 0 ? 0 : iy + 1 >= src->h ? src->h - 1 : iy + 1;
+                r0 = src->px + (size_t)y0i * src->w * src->ch; r1 = src->px + (size_t)y1i * src->w * src->ch;
+            }
+            uint8_t *row = dst->px + (size_t)Y * dst->w * 4;
+            for (int i = 0; i < nx; i++) {
+                float cov = cole[i] * rowe;
+                if (cov <= 0.0f) continue;
+                float sr = ur, sg = ug, sb = ub, sa = ua;
+                if (r0) {
+                    float fx = cf[i], w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+                    if (src->ch == 1) { sa = (w00 * r0[ci0[i]] + w10 * r0[ci1[i]] + w01 * r1[ci0[i]] + w11 * r1[ci1[i]]) * inv; sr = sg = sb = sa; }
+                    else {
+                        const uint8_t *p00 = r0 + ci0[i] * 4, *p10 = r0 + ci1[i] * 4, *p01 = r1 + ci0[i] * 4, *p11 = r1 + ci1[i] * 4;
+                        sa = (w00 * p00[3] + w10 * p10[3] + w01 * p01[3] + w11 * p11[3]) * inv;
+                        if (sa <= 0.0f) continue;
+                        sr = (w00 * p00[0] + w10 * p10[0] + w01 * p01[0] + w11 * p11[0]) * inv;
+                        sg = (w00 * p00[1] + w10 * p10[1] + w01 * p01[1] + w11 * p11[1]) * inv;
+                        sb = (w00 * p00[2] + w10 * p10[2] + w01 * p01[2] + w11 * p11[2]) * inv;
+                    }
+                }
+                float a = sa * ca * cov;
+                if (a <= 0.0f) continue;
+                float k2 = ca * cov, keep = 1.0f - a;
+                uint8_t *q = row + (size_t)(bx0 + i) * 4;
+                q[0] = (uint8_t)(clamp01(sr * cr * k2 + (float)q[0] * inv * keep) * 255.0f + 0.5f);
+                q[1] = (uint8_t)(clamp01(sg * cg * k2 + (float)q[1] * inv * keep) * 255.0f + 0.5f);
+                q[2] = (uint8_t)(clamp01(sb * cb * k2 + (float)q[2] * inv * keep) * 255.0f + 0.5f);
+                q[3] = (uint8_t)(clamp01(a + (float)q[3] * inv * keep) * 255.0f + 0.5f);
+            }
+        }
+
+        return;
+    }
     for (int Y = by0; Y < by1; Y++) {
         uint8_t *row = dst->px + (size_t)Y * dst->w * 4;
         for (int X = bx0; X < bx1; X++) {
@@ -496,11 +571,19 @@ static void half(const UiImage *s, UiImage *d) {
 }
 /* the sheet to draw from for letters `ratio` texels per pixel: the halved one nearest above (level L: 2^L texels of
  * the sheet per texel), so that one bilinear sample per pixel (at most 1.5 texels) is enough */
+static SRWLOCK g_mip_lock = SRWLOCK_INIT;      /* the halved sheets are made on first need, by whichever thread draws */
+static const UiImage *sheet_for_locked(UiFont *f, int sheet, int L, int *level);
 static const UiImage *sheet_for(UiFont *f, int sheet, float ratio, int *level) {
     int L = 0;
     while (L < 3 && ratio > 1.5f) { ratio *= 0.5f; L++; }
     *level = 0;
     if (!L) return &f->sheets[sheet];
+    AcquireSRWLockExclusive(&g_mip_lock);
+    const UiImage *r = sheet_for_locked(f, sheet, L, level);
+    ReleaseSRWLockExclusive(&g_mip_lock);
+    return r;
+}
+static const UiImage *sheet_for_locked(UiFont *f, int sheet, int L, int *level) {
     if (!f->mips) { f->mips = calloc((size_t)f->nsheets * 3, sizeof *f->mips); if (!f->mips) return &f->sheets[sheet]; }
     for (int l = 1; l <= L; l++) {
         UiImage *m = &f->mips[sheet * 3 + l - 1];

@@ -3487,9 +3487,9 @@ int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, co
 void dbg_frame_tick(void);
 /* the name tags' blending pipeline (tag_pipeline), also used for the debug picture (dbg_blit) */
 static struct { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout dsl; VkSampler smp; int failed; VkImage sw[8]; VkImageView swv[8]; } g_tp;
-static struct { VkImage img[2]; VMem mem[2]; VkImageView view[2]; int fresh[2]; VkBuffer buf[NSLOT]; VMem bmem[NSLOT]; } g_dbg;
-#define DBG_MAXW 1100
-#define DBG_MAXH 1200
+static struct { VkImage img[2]; VMem mem[2]; VkImageView view[2]; int fresh[2]; VkBuffer buf[NSLOT]; VMem bmem[NSLOT]; uint64_t bsize[NSLOT]; } g_dbg;
+#define DBG_MAXW 1520                 /* room for the key overview and the F1 menu at 4K (their scale is window height / 1080, at most 2) */
+#define DBG_MAXH 1800
 static LONG64 g_dbg_draws;
 /* the picture last uploaded: which of the two images, its size and place. Two images in turn: with frame interpolation the
  * presenter thread blits the published one into every picture it shows while the render thread uploads the next one into
@@ -3497,18 +3497,74 @@ static LONG64 g_dbg_draws;
 static volatile LONG g_dbg_pub = -1;
 static int g_dbg_w, g_dbg_h, g_dbg_x, g_dbg_y, g_dbg_W, g_dbg_H;
 int dbg_dirty(void); int dbg_visible(void);
-/* render thread, R.cmd recording: a new picture when it changed (its numbers change four times a second, a key or the mouse
- * changed the menu) or the window size did */
+/* The picture is drawn in host memory (debug_menu.c, smo_hud.c): a few milliseconds at 1080 lines, tens at 4K. That is done
+ * on a thread of its own, so that the render thread never waits for it; it only copies a finished picture into the
+ * staging buffer and uploads it, a frame or two after it was asked for. */
+static struct {
+    HANDLE ev;                                   /* auto-reset: a job is there */
+    volatile LONG state;                         /* 0 idle, 1 drawing, 2 a picture is ready */
+    unsigned char *px; size_t cap;               /* the picture, rows of w pixels */
+    int mw, mh, W, H; DbgInfo in;                /* the job */
+    int ok, w, h, x, y;                          /* the result */
+} g_dw;
+static DWORD WINAPI dbg_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        WaitForSingleObject(g_dw.ev, INFINITE);
+        int w = 0, h = 0, x = 0, y = 0;
+        g_dw.ok = dbg_render(g_dw.px, g_dw.mw, g_dw.mh, g_dw.W, g_dw.H, &g_dw.in, &w, &h, &x, &y);
+        g_dw.w = w; g_dw.h = h; g_dw.x = x; g_dw.y = y;
+        InterlockedExchange(&g_dw.state, 2);
+    }
+}
+/* render thread, R.cmd recording: a new picture is asked for when it changed (its numbers change four times a second, a
+ * key or the mouse changed the menu) or the window size did; a finished one is uploaded */
 static void dbg_prepare(void) {
     int W = (int)V.extent.width, H = (int)V.extent.height;
     int mw = W - 20 < DBG_MAXW ? W - 20 : DBG_MAXW, mh = H - 20 < DBG_MAXH ? H - 20 : DBG_MAXH;
-    if (!dbg_visible() || mw < 64 || mh < 32) { InterlockedExchange(&g_dbg_pub, -1); return; }
-    if (g_dbg_pub >= 0 && !dbg_dirty() && W == g_dbg_W && H == g_dbg_H) return;
-    int w = 0, h = 0, x = 0, y = 0, n = g_dbg_pub == 0 ? 1 : 0;
-    if (!g_dbg.buf[R.cur]) g_dbg.buf[R.cur] = vbuf_new((uint64_t)DBG_MAXW * DBG_MAXH * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g_dbg.bmem[R.cur]);
-    DbgInfo in;
-    in.draws = g_dbg_draws; in.jobs = (g_jq_queued - g_jq_done) + (g_bq_queued - g_bq_done); in.vk_mem_mb = (long long)(g_mem_total >> 20); in.width = W; in.height = H;
-    if (!dbg_render((unsigned char *)g_dbg.bmem[R.cur].map, mw, mh, W, H, &in, &w, &h, &x, &y)) { InterlockedExchange(&g_dbg_pub, -1); return; }
+    {   /* no larger than the window's scale needs (the largest box is about 760 x 900 at 1080 lines): small staging buffers */
+        float k = (float)H / 1080.0f; if (k < 0.7f) k = 0.7f; if (k > 2.0f) k = 2.0f;
+        if (mw > (int)(760 * k)) mw = (int)(760 * k);
+        if (mh > (int)(900 * k)) mh = (int)(900 * k);
+    }
+    int visible = dbg_visible() && mw >= 64 && mh >= 32;
+    if (g_dw.state == 2 && !visible) InterlockedExchange(&g_dw.state, 0);       /* drawn, but no longer wanted */
+    if (!visible) { InterlockedExchange(&g_dbg_pub, -1); return; }
+    if (g_dw.state == 0) {
+        if (g_dbg_pub >= 0 && !dbg_dirty() && W == g_dbg_W && H == g_dbg_H) return;
+        if (!g_dw.ev) {
+            g_dw.ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+            HANDLE th = g_dw.ev ? CreateThread(NULL, 0, dbg_worker, NULL, 0, NULL) : NULL;
+            if (!th) { printf("nvn_vk: the overlay's picture thread could not be made\n"); InterlockedExchange(&g_dbg_pub, -1); return; }
+            CloseHandle(th);
+        }
+        if (g_dw.cap < (size_t)mw * mh * 4) {
+            free(g_dw.px); g_dw.cap = (size_t)mw * mh * 4; g_dw.px = malloc(g_dw.cap);
+            if (!g_dw.px) { g_dw.cap = 0; InterlockedExchange(&g_dbg_pub, -1); return; }
+        }
+        g_dw.mw = mw; g_dw.mh = mh; g_dw.W = W; g_dw.H = H;
+        g_dw.in.draws = g_dbg_draws; g_dw.in.jobs = (g_jq_queued - g_jq_done) + (g_bq_queued - g_bq_done); g_dw.in.vk_mem_mb = (long long)(g_mem_total >> 20);
+        g_dw.in.width = W; g_dw.in.height = H;
+        InterlockedExchange(&g_dw.state, 1);
+        SetEvent(g_dw.ev);
+        return;
+    }
+    if (g_dw.state != 2) return;                     /* still drawing: the last picture stays */
+    InterlockedExchange(&g_dw.state, 0);
+    if (!g_dw.ok) { InterlockedExchange(&g_dbg_pub, -1); return; }
+    int w = g_dw.w, h = g_dw.h, x = g_dw.x, y = g_dw.y, n = g_dbg_pub == 0 ? 1 : 0;
+    if (w <= 0 || h <= 0 || w > DBG_MAXW || h > DBG_MAXH) return;
+    uint64_t need = (uint64_t)w * h * 4;
+    if (g_dbg.buf[R.cur] && g_dbg.bsize[R.cur] < need) {   /* the window grew: this slot's commands are done, so its buffer is free */
+        vkDestroyBuffer(V.device, g_dbg.buf[R.cur], NULL); vmem_free(g_dbg.bmem[R.cur]); g_dbg.buf[R.cur] = NULL;
+    }
+    if (!g_dbg.buf[R.cur]) {
+        g_dbg.bsize[R.cur] = (uint64_t)mw * mh * 4 > need ? (uint64_t)mw * mh * 4 : need;
+        g_dbg.buf[R.cur] = vbuf_new(g_dbg.bsize[R.cur], VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g_dbg.bmem[R.cur]);
+    }
+    if (!g_dbg.buf[R.cur]) { g_dbg.bsize[R.cur] = 0; InterlockedExchange(&g_dbg_pub, -1); return; }
+    memcpy(g_dbg.bmem[R.cur].map, g_dw.px, (size_t)need);
+    W = g_dw.W; H = g_dw.H;                          /* the size it was made for (a change since makes the next one) */
     if (!g_dbg.img[n]) {
         VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         VkMemoryRequirements rq;

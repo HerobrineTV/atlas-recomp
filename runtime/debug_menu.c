@@ -40,6 +40,7 @@ static CRITICAL_SECTION g_cs;
 static volatile LONG g_cs_ready;
 static void lock(void) { if (!g_cs_ready) { static volatile LONG once; if (!InterlockedExchange(&once, 1)) { InitializeCriticalSection(&g_cs); g_cs_ready = 1; } else while (!g_cs_ready) Sleep(0); } EnterCriticalSection(&g_cs); }
 static void unlock(void) { LeaveCriticalSection(&g_cs); }
+static int trylock(void) { if (!g_cs_ready) { lock(); return 1; } return TryEnterCriticalSection(&g_cs) != 0; }
 
 static volatile LONG g_open;            /* the menu is shown */
 static int g_overlay = -1;              /* 0 off, 1 FPS, 2 detailed; -1 = not read from graphics.ini yet */
@@ -691,7 +692,30 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
 }
 /* Makes the picture into bgra (at most maxw x maxh); *w / *h get its size, *x / *y where it goes in the window (client
  * pixels). Returns 0 when nothing is to be shown. */
+/* TEST: SMO_DBG_DUMP=<file.bmp> writes the picture once, after 40 pictures (about 10 s) */
+static void dbg_dump(const unsigned char *bgra, int pw, int ph, int pop) {
+    static int dumped; static long frames; const char *dp = getenv("SMO_DBG_DUMP");
+    const char *dw = getenv("SMO_DBG_DUMP_WHAT");                 /* "popup": only a picture with an achievement pop-up counts */
+    if (dp && !dumped && (!dw || _stricmp(dw, "popup") || pop) && ++frames > (dw ? 3 : 40)) {
+        FILE *df = fopen(dp, "wb");
+        if (df) {
+            unsigned int sz = (unsigned int)(pw * ph * 4), hdr[13] = {0}; unsigned short bmk = 0x4d42;
+            hdr[0] = 54 + sz; hdr[2] = 54; hdr[3] = 40; hdr[4] = (unsigned int)pw; hdr[5] = (unsigned int)-ph; hdr[6] = 1u | (32u << 16); hdr[8] = sz;
+            fwrite(&bmk, 2, 1, df); fwrite(hdr, 4, 13, df); fwrite(bgra, 1, sz, df); fclose(df); dumped = 1;
+        }
+    }
+}
+static int render_locked(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, const DbgInfo *in, int *w, int *h, int *x, int *y);
+/* the Vulkan back end's picture thread (nvn_vk_draw.c): the whole picture under the lock (the key and mouse handlers, the
+ * pop-ups of other threads wait the few milliseconds); a change made while it is drawn marks the next one */
 int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, const DbgInfo *in, int *w, int *h, int *x, int *y) {
+    lock();
+    InterlockedExchange(&g_dirty, 0);
+    int r = render_locked(bgra, maxw, maxh, win_w, win_h, in, w, h, x, y);
+    unlock();
+    return r;
+}
+static int render_locked(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, const DbgInfo *in, int *w, int *h, int *x, int *y) {
     settings_init();
     int open = g_open, mode = g_overlay, keys = g_keys && !g_open;
     char jh[96], j1[160], j2[160]; float jp = -1;
@@ -712,7 +736,8 @@ int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, co
     const char *modl[24]; int nmod = keys ? exefs_keybind_lines(modl, 24) : 0;
     if (g_note_until && GetTickCount64() > g_note_until) { g_note_until = 0; g_note[0] = 0; }
     {   int r = hud_picture(bgra, maxw, maxh, win_w, win_h, in, w, h, x, y, open, mode, keys, join, pop, hint, jh, j1, j2, jp, modl, nmod);
-        if (r >= 0) { InterlockedExchange(&g_dirty, 0); return r; } }
+        if (r > 0) dbg_dump(bgra, *w, *h, pop);
+        if (r >= 0) return r; }
     double k = win_h / 1080.0; if (k < 0.7) k = 0.7; if (k > 2.0) k = 2.0;
     int fs = (int)(17 * k), lh = (int)(23 * k), pad = (int)(12 * k);
     int pw, ph;
@@ -849,19 +874,7 @@ int dbg_render(unsigned char *bgra, int maxw, int maxh, int win_w, int win_h, co
     else if (join) { *x = (win_w - pw) / 2; *y = win_h * 2 / 3 - ph / 2; }   /* the joining screen: centred, below the middle */
     else { *x = (g_corner & 1) ? win_w - pw - m : m; *y = (g_corner & 2) ? win_h - ph - m : m; }
     if (open) { OffsetRect(&g_panel_rc, m - pad, m - pad); for (int e = 0; e < E_COUNT; e++) OffsetRect(&g_item_rc[e], m - pad, m - pad); }
-    {   /* TEST: SMO_DBG_DUMP=<file.bmp> writes the picture once, after 40 pictures (about 10 s) */
-        static int dumped; static long frames; const char *dp = getenv("SMO_DBG_DUMP");
-        const char *dw = getenv("SMO_DBG_DUMP_WHAT");                 /* "popup": only a picture with an achievement pop-up counts */
-        if (dp && !dumped && (!dw || _stricmp(dw, "popup") || pop) && ++frames > (dw ? 3 : 40)) {
-            FILE *df = fopen(dp, "wb");
-            if (df) {
-                unsigned int sz = (unsigned int)(pw * ph * 4), hdr[13] = {0}; unsigned short bmk = 0x4d42;
-                hdr[0] = 54 + sz; hdr[2] = 54; hdr[3] = 40; hdr[4] = (unsigned int)pw; hdr[5] = (unsigned int)-ph; hdr[6] = 1u | (32u << 16); hdr[8] = sz;
-                fwrite(&bmk, 2, 1, df); fwrite(hdr, 4, 13, df); fwrite(bgra, 1, sz, df); fclose(df); dumped = 1;
-            }
-        }
-    }
-    InterlockedExchange(&g_dirty, 0);
+    dbg_dump(bgra, pw, ph, pop);
     return 1;
 }
 /* nvn_vk_draw.c: a player's name tag (UTF-8) into bgra (rows of maxw pixels, premultiplied alpha): white letters with a
@@ -968,11 +981,17 @@ int dbg_dirty(void) {
     if (now - last >= 100 && (join_shown() || hud_demo())) { last = now; return 1; }
     return 0;
 }
+/* render thread: never waits for the picture thread; while it draws, the answer of the last call stands */
 int dbg_visible(void) {
+    static volatile LONG last;
+    if (!trylock()) return last;
     settings_init(); popup_poll();
     if (demo_is("toast") && !g_npop) dbg_toast("ONLINE", "Player 2 joined your game", "2 players are playing now");
-    if (hud_demo()) return 1;
-    return g_open || g_overlay || g_keys || (g_pop_until && g_npop) || g_hint[0] || join_shown(); }
+    int v = hud_demo() ? 1 : g_open || g_overlay || g_keys || (g_pop_until && g_npop) || g_hint[0] || join_shown();
+    unlock();
+    InterlockedExchange(&last, v);
+    return v;
+}
 /* coop.c / smo_online.c: a pop-up of the session (someone joined, left, ...): five seconds, as an achievement's */
 void dbg_toast(const char *heading, const char *title, const char *text) {
     lock();
@@ -987,7 +1006,7 @@ void dbg_toast(const char *heading, const char *title, const char *text) {
 }
 /* smo_online.c: the line in the corner while the title screen is shown; NULL or "" hides it */
 void dbg_hint(const char *text) {
-    if (!strcmp(g_hint, text ? text : "")) return;
-    snprintf(g_hint, sizeof g_hint, "%s", text ? text : "");
-    InterlockedExchange(&g_dirty, 1);
+    lock();
+    if (strcmp(g_hint, text ? text : "")) { snprintf(g_hint, sizeof g_hint, "%s", text ? text : ""); InterlockedExchange(&g_dirty, 1); }
+    unlock();
 }

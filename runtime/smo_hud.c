@@ -8,7 +8,7 @@
  *   the save icon                       SaveMessage: MyIconSave^s
  *   the letters                         FontData: TitleFont60 (headings, names), MessageFont38 (the rest), DeviceFont80 (buttons)
  * Everything is drawn in host memory into an RGBA picture with premultiplied alpha (pixel coordinates, y down), which the
- * Vulkan back end blends over the frame. Render thread only. */
+ * Vulkan back end blends over the frame. Any thread: each has its own picture. */
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -24,9 +24,11 @@ static struct {
     UiImage pill, cappy, corner8, sel, sel_sh, cursor, arrow, save;
     float pill_x0, pill_x1, pill_y0, pill_y1;     /* where the pill is inside its texture (texels) */
 } A;
-static UiImage g_cv;                              /* the picture being made */
-static size_t g_cv_cap;
-static UiXf g_xf;                                 /* pixels, y down -> the picture */
+/* the picture being made: one per thread (the overlay is made on a thread of its own, the name tags and the shader panel
+ * on the render thread) */
+static __declspec(thread) UiImage g_cv;
+static __declspec(thread) size_t g_cv_cap;
+static __declspec(thread) UiXf g_xf;              /* pixels, y down -> the picture */
 
 static void bbox(const UiImage *im, float *x0, float *x1, float *y0, float *y1) {
     int a = im->w, b = -1, c = im->h, d = -1;
@@ -63,8 +65,17 @@ static void key_out_border(UiImage *im) {
         }
     free(out); free(st);
 }
-int hud_ready(void) {
-    if (A.tried) return A.ok;
+static int load(void);
+int hud_ready(void) {                             /* any thread: the game's pieces are read once */
+    static SRWLOCK once = SRWLOCK_INIT;
+    static volatile LONG done;
+    if (done) return A.ok;
+    AcquireSRWLockExclusive(&once);
+    if (!done) { load(); InterlockedExchange(&done, 1); }
+    ReleaseSRWLockExclusive(&once);
+    return A.ok;
+}
+static int load(void) {
     A.tried = 1;
     if (getenv("SMO_HUD") && !atoi(getenv("SMO_HUD"))) { printf("hud: the game's look is off (SMO_HUD=0)\n"); return 0; }
     DWORD t0 = GetTickCount();

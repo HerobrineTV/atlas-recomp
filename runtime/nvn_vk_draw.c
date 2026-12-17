@@ -20,7 +20,7 @@ static int have_targets_live(void);
 #define VKD(X) X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) X(vkMapMemory) \
     X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateSampler) X(vkDestroySampler) \
     X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) \
-    X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkResetDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) \
+    X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkResetDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCreateDescriptorUpdateTemplate) X(vkUpdateDescriptorSetWithTemplate) \
     X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetDepthBias) \
     X(vkCmdSetBlendConstants) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetLineWidth) X(vkCmdSetCullMode) X(vkCmdSetFrontFace) \
     X(vkCmdSetPrimitiveTopology) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) \
@@ -215,7 +215,7 @@ static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
 
 /* ---------------------------------------------------------------- command buffers in flight */
 #define NSLOT 8
-typedef struct { VkCommandBuffer cmd; VkFence fence; VkDescriptorPool pool[16]; int npool, ipool, pending; uint64_t serial; LONG64 ts_frame; uint64_t rlap0, rpos0, rlap1, rpos1; } Slot;      /* rlap/rpos: the stream ring (lap, position) when it was begun and submitted */
+typedef struct { VkCommandBuffer cmd; VkFence fence; VkDescriptorPool pool[16]; int npool, ipool, pending; VkDescriptorSetLayout bl; VkDescriptorSet bset[64]; int bn, bi; uint64_t serial; LONG64 ts_frame; uint64_t rlap0, rpos0, rlap1, rpos1; } Slot;      /* rlap/rpos: the stream ring (lap, position) when it was begun and submitted */
 typedef struct VTex VTex;
 static struct {
     Slot slot[NSLOT]; int cur, recording; uint64_t serial, done;      /* serial: number of the last submission; done: every submission up to here has finished */
@@ -345,7 +345,7 @@ static void cmd_begin(void) {
     Slot *s = &R.slot[R.cur];
     slot_wait(s);
     for (int i = 0; i < s->npool; i++) VKC(vkResetDescriptorPool(V.device, s->pool[i], 0));
-    s->ipool = 0;
+    s->ipool = 0; s->bn = s->bi = 0; s->bl = NULL;
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VKC(vkResetCommandBuffer(s->cmd, 0));
@@ -1592,6 +1592,61 @@ static VkDescriptorSet set_alloc(VkDescriptorSetLayout layout) {
         VKC(vkCreateDescriptorPool(V.device, &pi, NULL, &s->pool[s->npool++]));
     }
 }
+/* The buffer set of a draw with the one layout of every stage library (SMO_VK_GPL=2: 66 bindings, too many to push) is
+ * new in every draw. Made 64 at a time from the command buffer's pools (one call instead of 64), and written with an update
+ * template made once per stage list (the bindings a list writes never change) instead of 66 write structures cleared and
+ * filled per draw. SMO_VK_DTMPL=0: the old way (comparisons). */
+static VkDescriptorSet set_alloc_batched(VkDescriptorSetLayout layout) {
+    Slot *s = &R.slot[R.cur];
+    if (s->bl == layout && s->bi < s->bn) { R.sets++; return s->bset[s->bi++]; }
+    VkDescriptorSetLayout l[64];
+    for (int i = 0; i < 64; i++) l[i] = layout;
+    for (;;) {
+        if (s->ipool < s->npool) {
+            VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            ai.descriptorPool = s->pool[s->ipool]; ai.descriptorSetCount = 64; ai.pSetLayouts = l;
+            VkResult r = vkAllocateDescriptorSets(V.device, &ai, s->bset);
+            if (r == VK_SUCCESS) { s->bl = layout; s->bn = 64; s->bi = 1; R.sets++; return s->bset[0]; }
+            if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) vk_fatal("vkAllocateDescriptorSets", r);
+            s->ipool++;
+            continue;
+        }
+        s->bl = NULL; s->bn = s->bi = 0;
+        return set_alloc(layout);                  /* makes a new pool; the next call takes a block from it */
+    }
+}
+static int dtmpl_on(void) { static int on = -1; if (on < 0) on = !(getenv("SMO_VK_DTMPL") && !atoi(getenv("SMO_VK_DTMPL"))); return on; }
+static struct { uint32_t k[9]; VkDescriptorSetLayout dl; VkDescriptorUpdateTemplate t; } g_dtmpl[1024];
+static VkDescriptorUpdateTemplate buffer_template(VkDescriptorSetLayout dl, VStage *const *sv) {      /* render thread */
+    uint32_t k[9];                                 /* per stage: its id (never given twice) and the buffers it declares */
+    for (int s = 0; s < 3; s++) { k[3 * s] = sv[s] ? sv[s]->id : 0; k[3 * s + 1] = sv[s] ? sv[s]->cbufs : 0; k[3 * s + 2] = sv[s] ? sv[s]->ssbos : 0; }
+    unsigned h = (unsigned)fnv(fnv(0xcbf29ce484222325ULL, k, sizeof k), &dl, sizeof dl) & 1023u;
+    for (unsigned n = 0; n < 1024; n++, h = (h + 1) & 1023u) {
+        if (g_dtmpl[h].t && g_dtmpl[h].dl == dl && !memcmp(g_dtmpl[h].k, k, sizeof k)) return g_dtmpl[h].t;
+        if (!g_dtmpl[h].t) break;
+    }
+    if (g_dtmpl[h].t) return NULL;                 /* full: the plain way */
+    VkDescriptorUpdateTemplateEntry e[120];
+    uint32_t ne = 0;
+    for (int s = 0; s < 3; s++) {                  /* the order draw_prepare fills the buffer infos in */
+        VStage *v = sv[s];
+        if (!v) continue;
+        for (unsigned n = 1; n < 34; n++) {
+            unsigned bit = n < 18 ? v->cbufs >> n & 1 : v->ssbos >> (n - 18) & 1;
+            if (!bit || ne >= 120) continue;
+            e[ne].dstBinding = 40u * (unsigned)s + (n < 18 ? n : 20 + n - 18); e[ne].dstArrayElement = 0; e[ne].descriptorCount = 1;
+            e[ne].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; e[ne].offset = ne * sizeof(VkDescriptorBufferInfo); e[ne].stride = sizeof(VkDescriptorBufferInfo);
+            ne++;
+        }
+    }
+    if (!ne) return NULL;
+    VkDescriptorUpdateTemplateCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO};
+    ci.descriptorUpdateEntryCount = ne; ci.pDescriptorUpdateEntries = e; ci.templateType = VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET; ci.descriptorSetLayout = dl;
+    VkDescriptorUpdateTemplate t = NULL;
+    if (vkCreateDescriptorUpdateTemplate(V.device, &ci, NULL, &t) != VK_SUCCESS) return NULL;
+    memcpy(g_dtmpl[h].k, k, sizeof k); g_dtmpl[h].dl = dl; g_dtmpl[h].t = t;
+    return t;
+}
 static struct { uint64_t key; VkDescriptorSet set; uint32_t gen; VkDescriptorSetLayout dl; int n, off; } g_tset[4096];      /* texture sets of the command buffer being recorded */
 static struct { VTex *d2, *d1, *d3; VkImageView v[7]; } g_dummy;
 static struct { VkImageView view; VkSampler smp; VkImageLayout layout; } g_dtex[200], g_tset_list[32768];      /* g_tset_list: the lists of the cached sets, for the full comparison */
@@ -2487,6 +2542,22 @@ static int draw_prepare(unsigned prim) {
          * textures of a draw repeat: one set per distinct list (layout, views, samplers, image layouts) per command buffer */
         VkDescriptorSet sets[2] = {NULL, NULL};
         int nw = 0, ib = 0, it = 0;
+        VkDescriptorUpdateTemplate tmpl = !p->push0 && p->nb[0] && dtmpl_on() ? buffer_template(p->dl[0], sv) : NULL;
+        if (tmpl) {                                /* the set made in blocks, written by the template from the buffer infos alone */
+            for (int s = 0; s < 3; s++) {
+                VStage *v = sv[s];
+                if (!v) continue;
+                for (unsigned n = 1; n < 34; n++) {
+                    unsigned bit = n < 18 ? v->cbufs >> n & 1 : v->ssbos >> (n - 18) & 1;
+                    if (!bit) continue;
+                    BufRef *b = &bufs[ib];
+                    bi[ib].buffer = b->zero ? R.zero : b->buf; bi[ib].offset = b->zero ? 0 : b->off; bi[ib].range = b->zero ? 65536 : b->size; ib++;
+                }
+            }
+            sets[0] = set_alloc_batched(p->dl[0]);
+            vkUpdateDescriptorSetWithTemplate(V.device, sets[0], tmpl, bi);
+            vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, 0, 1, &sets[0], 0, NULL);
+        } else {
         if (!p->push0 && p->nb[0]) sets[0] = set_alloc(p->dl[0]);
         memset(w, 0, sizeof w[0] * (size_t)(p->nb[0] + p->nb[1]));
         for (int s = 0; s < 3; s++) {
@@ -2503,6 +2574,7 @@ static int draw_prepare(unsigned prim) {
         }
         if (p->push0) { if (nw) vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, 0, (uint32_t)nw, w); }
         else if (sets[0]) { vkUpdateDescriptorSets(V.device, (uint32_t)nw, w, 0, NULL); vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, 0, 1, &sets[0], 0, NULL); }
+        }
         if (p->nb[1]) {
             uint64_t key = fnv(0xcbf29ce484222325ULL, &p->dl[1], sizeof p->dl[1]);
             unsigned slot;

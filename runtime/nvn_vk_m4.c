@@ -182,6 +182,63 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     InterlockedIncrement64(&R.modules);
     return mod;
 }
+/* The variant list of one code (<stage>_<hb>.var) is read by every program that hands the code over (about four times per
+ * code at start, 50,000 opens) and by the stage build; on a PC whose file opens cost about a millisecond (a virus scanner
+ * looking at every open) that was most of the workers' time at start (51,000 opens, 54 s of worker time). Each list is read
+ * from its file once and kept: the run's own additions (var_append) go into the copy as well as the file.
+ * SMO_VK_VARCACHE=0: the file every time (as before). */
+typedef struct VarList { uint64_t hb; int s, n, cap; VarRec *e; struct VarList *next; } VarList;
+static VarList *g_varl[8192];
+static SRWLOCK g_varl_lock = SRWLOCK_INIT;
+static volatile LONG g_varl_gen;                  /* counts var_append calls: a list read from its file while one was written is not kept */
+static int varcache_on(void) { static int on = -1; if (on < 0) on = !(getenv("SMO_VK_VARCACHE") && !atoi(getenv("SMO_VK_VARCACHE"))); return on; }
+static VarList *varl_find(int s, uint64_t hb) { for (VarList *l = g_varl[(hb ^ (uint64_t)s) & 8191]; l; l = l->next) if (l->hb == hb && l->s == s) return l; return NULL; }
+static int var_read(int s, uint64_t hb, VarRec *out, int max) {      /* any thread: the list (at most max entries); 0 when there is none */
+    char path[128];
+    int n = 0;
+    if (varcache_on()) {
+        AcquireSRWLockShared(&g_varl_lock);
+        VarList *l = varl_find(s, hb);
+        if (l) { n = l->n < max ? l->n : max; memcpy(out, l->e, sizeof *out * (size_t)n); }
+        ReleaseSRWLockShared(&g_varl_lock);
+        if (l) return n;
+    }
+    VarRec buf[256];
+    LONG gen = g_varl_gen;
+    snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)hb);
+    FILE *fp = fopen(path, "rb");
+    int got = 0;
+    if (fp) { got = (int)fread(buf, sizeof buf[0], 256, fp); fclose(fp); }
+    if (varcache_on()) {
+        AcquireSRWLockExclusive(&g_varl_lock);
+        VarList *l = varl_find(s, hb);
+        if (!l && gen == g_varl_gen) {             /* another thread may have read it meanwhile (the same file); none if an entry was added meanwhile (it may be missing from what was read) */
+            l = calloc(1, sizeof *l);
+            l->hb = hb; l->s = s; l->n = l->cap = got;
+            if (got) { l->e = malloc(sizeof *l->e * (size_t)got); memcpy(l->e, buf, sizeof *l->e * (size_t)got); }
+            l->next = g_varl[(hb ^ (uint64_t)s) & 8191]; g_varl[(hb ^ (uint64_t)s) & 8191] = l;
+        }
+        if (l) { n = l->n < max ? l->n : max; memcpy(out, l->e, sizeof *out * (size_t)n); ReleaseSRWLockExclusive(&g_varl_lock); return n; }
+        ReleaseSRWLockExclusive(&g_varl_lock);
+    }
+    n = got < max ? got : max; memcpy(out, buf, sizeof *out * (size_t)n);
+    return n;
+}
+static void var_append(int s, uint64_t hb, const VarRec *e) {      /* a new variant: to the file and, if the list is kept, to the copy */
+    char path[128];
+    FILE *fp;
+    snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)hb);
+    if (!varcache_on()) { if ((fp = fopen(path, "ab")) != NULL) { fwrite(e, 1, sizeof *e, fp); fclose(fp); } return; }
+    AcquireSRWLockExclusive(&g_varl_lock);         /* held over the write, so a reader that misses the list reads the file with the entry */
+    InterlockedIncrement(&g_varl_gen);
+    if ((fp = fopen(path, "ab")) != NULL) { fwrite(e, 1, sizeof *e, fp); fclose(fp); }
+    VarList *l = varl_find(s, hb);
+    if (l) {
+        if (l->n == l->cap) { int c = l->cap ? l->cap * 2 : 4; VarRec *ne = realloc(l->e, sizeof *ne * (size_t)c); if (!ne) { ReleaseSRWLockExclusive(&g_varl_lock); return; } l->e = ne; l->cap = c; }
+        l->e[l->n++] = *e;
+    }
+    ReleaseSRWLockExclusive(&g_varl_lock);
+}
 static int stage_rec_read(int s, uint64_t vh, StageRec *r) {
     char path[128];
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.st", vkc_dir(), s, (unsigned long long)vh);
@@ -258,16 +315,16 @@ static void vstage_build(VStage *v, const SSrc *src) {
     v->gprim = src->gprim;
     char path[128];
     StageRec r;
-    snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)v->hb);
-    FILE *fp = fopen(path, "rb");
-    if (fp) {
-        VarRec e;
-        while (!done && fread(&e, 1, sizeof e, fp) == sizeof e) {
+    FILE *fp;
+    {
+        VarRec ve[256];
+        int nve = var_read(s, v->hb, ve, 256);
+        for (int ie = 0; !done && ie < nve; ie++) {
+            VarRec e = ve[ie];
             VkShaderModule mod;
             if (e.magic != STAGEREC_MAGIC || e.fo != v->fo || !key_fits(s, v->key, e.key, e.dep, e.tex)) continue;
             if (stage_rec_read(s, e.vh, &r) && !r.images && (mod = module_from_spv(r.spv)) != NULL) { vstage_from_rec(v, &r, e.vh, mod); v->from_rec = 1; InterlockedIncrement64(&R.modules); done = 1; }      /* SMO: not a stage with images (their formats and types are not in the record) */
         }
-        fclose(fp);
     }
     if (!done) {
         MxIn in;
@@ -325,8 +382,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
                 if ((fp = fopen(path, "wb")) != NULL) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }
                 memset(&e, 0, sizeof e);
                 e.magic = STAGEREC_MAGIC; memcpy(e.key, v->key, 16); e.fo = v->fo; e.dep = v->dep; e.tex = v->tex_units; e.vh = v->h;
-                snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)v->hb);
-                if ((fp = fopen(path, "ab")) != NULL) { fwrite(&e, 1, sizeof e, fp); fclose(fp); }
+                var_append(s, v->hb, &e);
             no_record:;
             }
         }
@@ -1277,14 +1333,9 @@ static void m4_barrier(LONG64 frame, LONG64 draws) {
  * forced by the fragment stage of the draw) are listed in the code's .var file by the run that first needed them. Here,
  * when the program is handed over (loading), each listed variant is made from its record, so the draw finds it. */
 static void variants_known(const SSrc *src, uint64_t hb) {
-    char path[300];
     VarRec e[32];
     int n, how;
-    snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), src->stage, (unsigned long long)hb);
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return;
-    n = (int)fread(e, sizeof e[0], 32, fp);
-    fclose(fp);
+    n = var_read(src->stage, hb, e, 32);
     for (int i = 0; i < n; i++) {
         if (e[i].magic != STAGEREC_MAGIC || !(e[i].key[0] | e[i].key[1] | e[i].key[2] | e[i].key[3] | e[i].fo)) continue;
         stage_ensure(src, hb, e[i].key, e[i].fo, &how);
@@ -1674,10 +1725,13 @@ void nvn_vk_program_set(void *prog) {
     int fr = fight_recent();
     /* session 7: in a fight the caller (the game's main thread) is not held at all: a draw that needs the program waits for it
      * on the render thread, a program not drawn in this frame costs nothing */
-    if (!fr && (g_jq_queued - g_jq_done > g_pw_nthread || g_bq_queued > g_bq_done)) {
+    static int depth = -1;
+    if (depth < 0) { const char *e = getenv("SMO_VK_SETSH_DEPTH"); depth = e && atoi(e) > 0 ? atoi(e) : 4; }
+    LONG64 cap = (LONG64)g_pw_nthread * depth;
+    if (!fr && (g_jq_queued - g_jq_done > cap || g_bq_queued > g_bq_done)) {
         LONG64 t0 = tk();
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-        while ((g_jq_queued - g_jq_done > g_pw_nthread || g_bq_queued > g_bq_done) && tk() - t0 < 30 * fq.QuadPart) WD_SLEEP(&g_sh_cv, &g_sh_lock, 100);
+        while ((g_jq_queued - g_jq_done > cap || g_bq_queued > g_bq_done) && tk() - t0 < 30 * fq.QuadPart) WD_SLEEP(&g_sh_cv, &g_sh_lock, 100);
         g_set_held++; g_set_held_tk += tk() - t0;
         nvn_setsh_part[7] += tk() - t0;
     }

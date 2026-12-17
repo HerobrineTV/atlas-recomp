@@ -77,6 +77,25 @@ Tried and left out, because they measured no gain (within the runs' spread of ab
   those waits away (16 ms left), but the render thread's wait for the GPU stayed at about 1 ms a frame: it moved to the
   next point that waits for a submission. Averages 101.1 / 101.5 fps against 102.2 / 99.9 fps with the wait.
 
-Left for later: the descriptor set per draw (the universal pipeline layout has 66 buffer bindings, more than a push can
-take; descriptor buffers, `VK_EXT_descriptor_buffer`, would remove the allocation and the writes). The present does not
+The descriptor set per draw (the universal pipeline layout has 66 buffer bindings, more than a push can take) is now made
+64 at a time from the command buffer's pools and written with an update template made once per stage list, instead of
+one allocation and up to 66 write structures per draw. Measured in the draw preparation: the buffer descriptors went from
+about 1.6 to 0.6 ms a frame in the heaviest view. In the benchmark, two runs each, alternating: average 115.1 / 114.9 fps
+against 113.9 / 112.9 fps with `SMO_VK_DTMPL=0` (the old way); the heaviest window 95.9 / 95.9 against 91.5 / 94.3 fps.
+Descriptor buffers (`VK_EXT_descriptor_buffer`) would also remove the template write; left for later. The present does not
 wait for occlusion results in this benchmark (the log's "0 at a present"), so `SMO_VK_OCC_PRESENT=0` changes nothing here.
+
+## Start-up: from the window to the title menu
+
+After the window opens (about 6.5 s) the game shows its controller hint screen while its loading thread hands about
+26,000 programs to the shader workers, which read each code's stage records from `cache/vk/stage` and `cache/vk/spv`. On
+a PC where a file open costs about a millisecond (a virus scanner looking at each one), the variant lists (`.var`) were
+the largest part of the workers' time: about 65,000 opens (four per code), 67 s of worker time. Now each list is read
+once and kept in memory (`SMO_VK_VARCACHE=0`: the file every time): 15,500 opens, 11 s. The loading thread is also held
+only when more than four jobs per worker wait (`SMO_VK_SETSH_DEPTH=<n>`, default 4; it was one per worker), so workers
+that wait for a stage another worker is making do not leave the others without work.
+
+Measured from the start of the process to the main menu (`MenuSelectParts`), the same exe, alternating runs: 30.1 / 30.1 s
+before, 27.0 / 26.9 s with the list cache, 27.3 / 27.4 s with both changes against 29.3 / 28.8 s with the list cache
+and the old depth. What is left of the hint screen is mostly workers waiting for a stage another worker is making, and
+the game's own loading.

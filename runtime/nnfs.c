@@ -66,12 +66,13 @@ typedef struct {
     int kind;
     char root[MAX_PATH];                     /* committed state (or the rom folder) */
     char work[MAX_PATH];                     /* journal working folder ("" for the rom) */
+    char over[MAX_PATH];                     /* rom only: the mods' files (SMO_ROMFS_OVERLAY), looked at before the game's */
     char **tomb;                             /* relative paths deleted since the last commit, '\\' separators */
     int tomb_n;
 } Mount;
 #define MOUNT_MAX 8
 static Mount g_mounts[MOUNT_MAX];
-static char g_rom_root[MAX_PATH], g_user_root[MAX_PATH];
+static char g_rom_root[MAX_PATH], g_user_root[MAX_PATH], g_rom_over[MAX_PATH];
 static volatile LONG g_open_log;
 static CRITICAL_SECTION g_fs_lock;
 static volatile LONG g_fs_lock_ready;
@@ -87,11 +88,28 @@ static void fs_roots(void) {
     if (g_rom_root[0]) return;
     const char *env = getenv("SMO_ROMFS"), *user = getenv("SMO_USERDATA");
     strncpy(g_rom_root, env && env[0] ? env : "..\\romfs", MAX_PATH - 1);
+    /* PC port: the launcher's mods as a layer over the game's RomFS (only the files they bring), so the game's own
+     * RomFS is read where it is, also from the user's game folder on another drive */
+    const char *over = getenv("SMO_ROMFS_OVERLAY");
+    if (over && over[0]) {
+        DWORD a = GetFileAttributesA(over);
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) strncpy(g_rom_over, over, MAX_PATH - 1);
+        printf("nnfs: RomFS %s, mods over it from %s%s\n", g_rom_root, over, g_rom_over[0] ? "" : " (not found: no mods)");
+    }
     strncpy(g_user_root, user && user[0] ? user : "..\\userdata", MAX_PATH - 1);
     CreateDirectoryA(g_user_root, NULL);
 }
 const char *fs_user_root(void) { fs_roots(); return g_user_root; }
 const char *fs_rom_root(void) { fs_roots(); return g_rom_root; }           /* smo_ui.c: the game's own files for the host menus */
+/* a RomFS file as the game sees it: from the mods' layer when they bring it, else the game's own */
+void fs_rom_file(const char *rel, char *out, size_t n) {
+    fs_roots();
+    if (g_rom_over[0]) {
+        snprintf(out, n, "%s\\%s", g_rom_over, rel);
+        if (GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES) return;
+    }
+    snprintf(out, n, "%s\\%s", g_rom_root, rel);
+}
 
 static int is_dir(const char *p) { DWORD a = GetFileAttributesA(p); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
 static int exists(const char *p) { return GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES; }
@@ -186,6 +204,7 @@ static int keyfont_path(const char *rel, char *out) {
 }
 static int view_path(Mount *m, const char *rel, char *out) {
     if (m->kind == MK_ROM && keyfont_path(rel, out)) return 1;
+    if (m->over[0]) { join(out, m->over, rel); if (exists(out)) return 1; }
     if (m->work[0]) {
         if (tomb_hides(m, rel)) { join(out, m->work, rel); return exists(out); }      /* re-created after a deletion: only the working copy counts */
         join(out, m->work, rel);
@@ -222,6 +241,7 @@ int fs_dir_roots(const char *guest, char roots[2][MAX_PATH], uint32_t *result) {
         if (!view_path(m, rel, host) || !is_dir(host)) *result = RESULT_PATH_NOT_FOUND;
         else {
             if (m->work[0]) { join(roots[n], m->work, rel); if (is_dir(roots[n])) n++; }
+            if (m->over[0]) { join(roots[n], m->over, rel); if (is_dir(roots[n])) n++; }     /* rom: no working folder */
             if (!m->work[0] || !tomb_hides(m, rel)) { join(roots[n], m->root, rel); if (is_dir(roots[n])) n++; }
         }
     }
@@ -393,6 +413,7 @@ static uint32_t mount_add(const char *name, int kind, const char *root) {
     memset(m, 0, sizeof *m);
     strcpy(m->name, name);
     snprintf(m->root, MAX_PATH, "%s", root);
+    if (kind == MK_ROM) snprintf(m->over, MAX_PATH, "%s", g_rom_over);
     if (kind != MK_ROM) {
         snprintf(m->work, MAX_PATH, "%s.work.%lu", root, (unsigned long)GetCurrentProcessId());
         remove_tree(m->work);                              /* a second mount in this process starts from the committed state */
@@ -587,6 +608,7 @@ static void fs_QueryMountRomCacheSize(Ctx *c) {          /* (size_t *out) */
     uint64_t dir_bytes = 0x18, file_bytes = 0;
     fs_roots();
     romfs_walk(g_rom_root, &dirs, &files, &dir_bytes, &file_bytes);
+    if (g_rom_over[0]) romfs_walk(g_rom_over, &dirs, &files, &dir_bytes, &file_bytes);   /* the mods' files too (an upper bound) */
     uint64_t size = 4ull * romfs_buckets(dirs) + dir_bytes + 4ull * romfs_buckets(files) + file_bytes;
     trace_printf("     fs QueryMountRomCacheSize: %u directories, %u files -> %llu bytes\n", dirs, files, (unsigned long long)size);
     wr64(A0, size);
@@ -665,7 +687,7 @@ static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const
     if (InterlockedIncrement(&g_open_log) <= 200 || r)     /* D2: every failed open is logged, not only the first 200 */
         trace_printf("     fs open \"%s\" mode %d -> %s\n", STR(1), (int)A2, r == RESULT_NOT_MOUNTED ? "NOT MOUNTED" : r ? "NOT FOUND" : "ok");
     {   static int on = -1; if (on < 0) on = getenv("SMO_FSLOG") != NULL;       /* D2 debug: every open on stdout */
-        if (on) printf("fslog: open \"%s\" mode %d -> %s\n", STR(1), (int)A2, r ? "NOT FOUND" : "ok"); }
+        if (on) printf("fslog: open \"%s\" mode %d -> %s%s\n", STR(1), (int)A2, r ? "NOT FOUND" : "ok ", r ? "" : path); }
     if (r) { wr64(A0, 0); RET(r); return; }
     open_remember(h, (int)(A2 & 7), m);
     {   const char *gp = STR(1); size_t gl = strlen(gp); static int keep = -1;

@@ -31,7 +31,7 @@
 #include "smo_ui.h"
 #include "tex_decode.h"
 
-const char *fs_rom_root(void);                           /* nnfs.c */
+void fs_rom_file(const char *rel, char *out, size_t n);  /* nnfs.c: a RomFS file, the mods' version first */
 
 static uint16_t u16le(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint32_t u32le(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -41,9 +41,10 @@ void ui_image_free(UiImage *im) { if (im) { free(im->px); memset(im, 0, sizeof *
 
 /* ================================================================ files */
 uint8_t *ui_file(const char *path, size_t *size) {
-    char full[MAX_PATH];
-    snprintf(full, sizeof full, "%s\\%s", fs_rom_root(), path);
-    for (char *p = full; *p; p++) if (*p == '/') *p = '\\';
+    char full[MAX_PATH], rel[MAX_PATH];
+    snprintf(rel, sizeof rel, "%s", path);
+    for (char *p = rel; *p; p++) if (*p == '/') *p = '\\';
+    fs_rom_file(rel, full, sizeof full);
     FILE *f = fopen(full, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);

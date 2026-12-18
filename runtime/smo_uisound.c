@@ -15,7 +15,7 @@
 #include <windows.h>
 #include "smo_uisound.h"
 
-const char *fs_rom_root(void);
+void fs_rom_file(const char *rel, char *out, size_t n);   /* nnfs.c: a RomFS file, the mods' version first */
 
 static const char *const k_names[UISND_COUNT] = {"WsUiBaseSelect", "WsUiBaseDecide", "WsUiBaseBack", "WsUiMenuAppear", "WsUiBaseOn"};
 static const char *const k_groups[] = {"SeResourceStd2nd.aras", "SeResourceStdSystem.aras", "SeResourceStd1st.aras"};
@@ -50,9 +50,10 @@ static size_t ref_at(Buf f, size_t t, uint32_t i) {
 
 typedef struct { HANDLE file, map; const uint8_t *view; size_t n; } Mapped;
 static int map_file(const char *rel, Mapped *m) {
-    char p[MAX_PATH];
-    snprintf(p, sizeof p, "%s\\%s", fs_rom_root(), rel);
-    for (char *c = p; *c; c++) if (*c == '/') *c = '\\';
+    char p[MAX_PATH], r[MAX_PATH];
+    snprintf(r, sizeof r, "%s", rel);
+    for (char *c = r; *c; c++) if (*c == '/') *c = '\\';
+    fs_rom_file(r, p, sizeof p);
     memset(m, 0, sizeof *m);
     m->file = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (m->file == INVALID_HANDLE_VALUE) { m->file = NULL; return 0; }
@@ -141,7 +142,7 @@ static int decode_fwav(Buf v, Wave *w) {
 
 static int load(void) {
     char p[MAX_PATH];
-    snprintf(p, sizeof p, "%s\\SoundData\\SeData.bfsar", fs_rom_root());
+    fs_rom_file("SoundData\\SeData.bfsar", p, sizeof p);
     FILE *fp = fopen(p, "rb");
     if (!fp) return 0;
     fseek(fp, 0, SEEK_END); long len = ftell(fp); fseek(fp, 0, SEEK_SET);

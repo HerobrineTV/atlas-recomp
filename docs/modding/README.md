@@ -27,7 +27,7 @@ The launcher shows every folder under **Mods → Installed**. There mods are swi
 
 ## What happens at start
 
-1. The launcher builds `build\romfs_mods` from the game's RomFS and every enabled file mod (hard links, so it costs almost no space). The game reads from there (`SMO_ROMFS`).
+1. The launcher builds `build\romfs_mods` from every enabled file mod: only the files the mods bring (hard links, so it costs almost no space). The game looks there first and then in its own RomFS (`SMO_ROMFS_OVERLAY`, `runtime/nnfs.c`), so the game's RomFS is never copied for mods.
 2. Every enabled code mod goes into `SMO_MODS`. The game loads each `plugin.dll` **before** any game code runs and calls `smo_mod_init()`, where the mod installs its hooks and callbacks.
 3. The game runs. Hooks are called whenever the game calls the hooked function, callbacks once per frame or per controller poll.
 

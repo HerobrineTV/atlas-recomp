@@ -12,7 +12,8 @@ The version is recognised from the build id of `main` (VERSIONS). For 1.0.0 the 
 the base package (build/dump/base, build/romfs); for an update where it puts the update (build/dump/update,
 build/<version>/romfs), so every later step of `scripts/setup.py --target <version>` works unchanged. build/dump/
 version.json gets the modules with their build ids and the SDK version read from the sdk module.
-Nothing is decrypted here and nothing is sent anywhere: the files are only read, copied or hard-linked under build/
+Nothing is decrypted here and nothing is sent anywhere: the files are only read, or hard-linked under build/ (when the
+game files are on another drive, build/romfs is a link to their RomFS folder, read in place; SMO_ROMFS_COPY=1 copies it)
 (ignored by git). --check lists the versions found and changes nothing.
 """
 import argparse
@@ -97,20 +98,104 @@ def sdk_version(sdk_nso_elf):
     return '%s.%s.%s.0' % tuple(x.decode() for x in m.groups()) if m else '0.0.0.0'
 
 
+def is_link(p):
+    """A symbolic link or (Windows) a directory junction: removing it must never touch what it points to."""
+    return os.path.islink(p) or bool(getattr(os.path, 'isjunction', None) and os.path.isjunction(p))
+
+
+def remove_link(p):
+    if os.name == 'nt':
+        os.rmdir(p)                     # a junction or directory link: only the link goes, never the folder it points to
+    else:
+        os.unlink(p)
+
+
+def make_dir_link(src, dst):
+    """dst becomes a link to the folder src: a junction on Windows (no administrator rights needed, works across
+    drives), a symbolic link elsewhere."""
+    if os.name == 'nt':
+        import _winapi
+        _winapi.CreateJunction(os.path.abspath(src), os.path.abspath(dst))
+    else:
+        os.symlink(os.path.abspath(src), dst, target_is_directory=True)
+
+
+def drive_kind(path):
+    """'HDD', 'SSD' or '' (unknown) for the drive that holds path."""
+    try:
+        if os.name == 'nt':
+            import subprocess
+            letter = os.path.splitdrive(os.path.abspath(path))[0].rstrip(':')
+            if len(letter) != 1:
+                return ''
+            ps = ("$n=(Get-Partition -DriveLetter %s).DiskNumber; (Get-PhysicalDisk | Where-Object DeviceId -eq $n).MediaType"
+                  % letter)
+            r = subprocess.run(['powershell', '-NoProfile', '-Command', ps], capture_output=True, text=True, timeout=30,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            kind = r.stdout.strip().upper()
+            return kind if kind in ('HDD', 'SSD') else ''
+        st = os.stat(path)
+        dev = os.path.realpath('/sys/dev/block/%d:%d' % (os.major(st.st_dev), os.minor(st.st_dev)))
+        for d in (dev, os.path.dirname(dev)):           # a partition's queue is its disk's
+            q = os.path.join(d, 'queue', 'rotational')
+            if os.path.isfile(q):
+                return 'HDD' if open(q).read().strip() == '1' else 'SSD'
+    except Exception:                                   # noqa: BLE001  (unknown: read in place)
+        pass
+    return ''
+
+
+def count_files(src):
+    return sum(len(files) for _, _, files in os.walk(src))
+
+
+def place_romfs(src, dst):
+    """The RomFS under build/: hard links to the user's files when both are on one drive (they stay valid if the game
+    folder moves), else build/romfs is a link to the user's RomFS folder and is read in place: no copy of about 5 GB.
+    Only when the game files are on a hard disk and build/ is not, they are copied once: the game loads its stages
+    much faster from the SSD (a copy took 107 s from a hard disk; SMO_ROMFS_COPY=1 / 0 forces one way).
+    Nothing in the user's folder is ever written or removed: a link already there is replaced as a link."""
+    src = os.path.abspath(src)
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    if is_link(dst):
+        remove_link(dst)
+    try:
+        other_drive = os.stat(src).st_dev != os.stat(os.path.dirname(os.path.abspath(dst))).st_dev
+    except OSError:
+        other_drive = False
+    force = os.environ.get('SMO_ROMFS_COPY', '')
+    if other_drive and not force:
+        src_kind, dst_kind = drive_kind(src), drive_kind(os.path.dirname(os.path.abspath(dst)))
+        if src_kind == 'HDD' and dst_kind != 'HDD':
+            other_drive = False
+            print('RomFS: the game files are on a hard disk: copied once to the faster drive of the build', flush=True)
+    if other_drive and force != '1':
+        if os.path.isdir(dst):          # a copy made by an earlier build: ours, in build/ (links were removed above)
+            shutil.rmtree(dst)
+        make_dir_link(src, dst)
+        return count_files(src), 'read in place (another drive: nothing copied)'
+    return link_tree(src, dst), 'linked'
+
+
 def link_tree(src, dst):
+    if is_link(dst) or os.path.realpath(dst) == os.path.realpath(src):
+        raise ValueError('refusing to write into %s: it is the game folder itself' % dst)
     n = 0
     for root, _, files in os.walk(src):
         rel = os.path.relpath(root, src)
         os.makedirs(os.path.join(dst, rel), exist_ok=True)
         for f in files:
             s, d = os.path.join(root, f), os.path.join(dst, rel, f)
+            n += 1
             if os.path.lexists(d):
+                a, b = os.stat(s), os.lstat(d)
+                if os.path.samefile(s, d) or (a.st_size == b.st_size and int(a.st_mtime) == int(b.st_mtime)):
+                    continue            # already linked, or copied before and unchanged: no second copy
                 os.remove(d)
             try:
                 os.link(s, d)
             except OSError:
                 shutil.copy2(s, d)
-            n += 1
     return n
 
 
@@ -151,8 +236,9 @@ def import_version(v, repo_build=os.path.join(REPO, 'build')):
     result = json.load(open(vj)) if os.path.isfile(vj) else {}
     result[kind] = info
     json.dump(result, open(vj, 'w'), indent=1)
-    print('RomFS: linking the files into %s' % os.path.relpath(romfs_out, REPO), flush=True)
-    n = link_tree(v['romfs'], romfs_out)
+    print('RomFS: bringing the files into %s' % os.path.relpath(romfs_out, REPO), flush=True)
+    n, how = place_romfs(v['romfs'], romfs_out)
+    print('RomFS: %d files %s' % (n, how), flush=True)
     print('imported %s: %d modules, %d RomFS files, SDK %s' % (ver, len(info['modules']), n, sdk_ver), flush=True)
     return info
 

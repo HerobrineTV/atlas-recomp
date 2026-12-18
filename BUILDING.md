@@ -91,7 +91,9 @@ it. Nothing of it is copied into the repository.
 ```
 deps       check Python packages, clang, the Vulkan SDK and SDL3
 extract    your ExeFS -> main.elf / sdk.elf, version.json              tools/port/import_decrypted.py
-romfs      your RomFS -> build/romfs (about 5.1 GB, hard links)        tools/port/import_decrypted.py
+romfs      your RomFS -> build/romfs (hard links on one drive; from    tools/port/import_decrypted.py
+           another drive read in place through a link, no copy; only
+           from a hard disk onto a faster drive copied once, 5.1 GB)
 fonts      an update: the system fonts of the 1.0.0 build, if any
 functions  every function of main, with exact boundaries                tools/extract/functions.py
 lift       AArch64 -> C for every function -> build/lift/main          tools/lifter/recomp.py

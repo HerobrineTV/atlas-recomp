@@ -444,11 +444,13 @@ def mod_delete(mid):
 
 
 def build_romfs(log=print):
-    """build/romfs_mods for the enabled RomFS mods (hard links; files of later mods win). None when no mod changes it."""
+    """build/romfs_mods for the enabled RomFS mods: only the files the mods bring (hard links; files of later mods win),
+    which the game looks at before its own RomFS (SMO_ROMFS_OVERLAY, runtime/nnfs.c), so the game's RomFS is never
+    copied, also when it is read in place from another drive. None when no mod changes it."""
     active = [m for m in mod_list() if m['enabled'] and m['romfs']]
     if not active:
         return None
-    sig = hashlib.sha1()
+    sig = hashlib.sha1(b'overlay 1\n')
     for m in active:
         root = os.path.join(MODS, m['id'], 'romfs')
         for r, _, fs in os.walk(root):
@@ -463,6 +465,11 @@ def build_romfs(log=print):
     log('building the RomFS with %d mod(s)' % len(active))
     if os.path.isdir(ROMFS_MODS):
         shutil.rmtree(ROMFS_MODS)          # only links and copies: the game's own files stay in build/romfs
+    case = {}                              # the game's own spelling of a path (Windows does not care, the guest might)
+    for r, ds, fs in os.walk(ROMFS):
+        for n in ds + fs:
+            p = os.path.relpath(os.path.join(r, n), ROMFS)
+            case[p.lower()] = p
 
     def place(src, dst):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -472,10 +479,6 @@ def build_romfs(log=print):
             os.link(src, dst)
         except OSError:
             shutil.copy2(src, dst)
-    for r, _, fs in os.walk(ROMFS):
-        for f in fs:
-            src = os.path.join(r, f)
-            place(src, os.path.join(ROMFS_MODS, os.path.relpath(src, ROMFS)))
     for m in active:
         root = os.path.join(MODS, m['id'], 'romfs')
         for r, _, fs in os.walk(root):
@@ -483,7 +486,7 @@ def build_romfs(log=print):
                 src = os.path.join(r, f)
                 rel = os.path.relpath(src, root)
                 # the game's paths are case-sensitive on the console, but this is Windows: keep the base file's spelling
-                place(src, os.path.join(ROMFS_MODS, rel))
+                place(src, os.path.join(ROMFS_MODS, case.get(rel.lower(), rel)))
     with open(mark, 'w') as f:
         f.write(sig)
     return ROMFS_MODS
@@ -809,12 +812,15 @@ def save_write(name, changes):
 
 
 # ---------------------------------------------------------------- the button prompts with the player's keys
-def build_keyfont(romfs):
+def build_keyfont(romfs, mods=None):
     """<version build>/keyfont/LocalizedData/<lang>/LayoutData/FontData.szs: the game's font with keycaps for the
     controller buttons (tools/port/keyfont.py), made again only when the bindings, the language or the source change.
     Returns the folder (SMO_KEYFONT) or None (no keycaps for the game language's files)."""
     lang = smo_save.GAME_LANG_FOLDER.get(all_settings()['graphics'].get('language', 'en-US'), 'USen')
     src = os.path.join(romfs, 'LocalizedData', lang, 'LayoutData', 'FontData.szs')
+    if mods and os.path.isfile(os.path.join(mods, 'LocalizedData', lang, 'LayoutData', 'FontData.szs')):
+        romfs = mods                                    # a mod brings its own font: the keycaps go on that one
+        src = os.path.join(romfs, 'LocalizedData', lang, 'LayoutData', 'FontData.szs')
     if not os.path.isfile(src):
         return None
     out = os.path.join(os.path.dirname(BIN), 'keyfont')
@@ -883,13 +889,17 @@ class Game:
                         print('save language %s -> %s' % (old, smo_save.GAME_LANG_FOLDER.get(lang)))
                 except smo_save.SaveError as e:
                     print('save language not changed: %s' % e)
-            rom = build_romfs()
-            if rom:
-                env['SMO_ROMFS'] = rom
+            if not os.path.isdir(ROMFS):               # read in place from the game folder, which moved or is gone
+                raise ValueError('The game files are not found any more (%s): choose their folder again (Settings → Info → Game files) '
+                                 'and build the game again.' % (settings().get('game_files') or ROMFS))
+            mods = build_romfs()
+            env.pop('SMO_ROMFS', None)                 # the game's own RomFS: build/romfs (runtime/nnfs.c's default)
+            if mods:
+                env['SMO_ROMFS_OVERLAY'] = os.path.abspath(mods)
             else:
-                env.pop('SMO_ROMFS', None)
+                env.pop('SMO_ROMFS_OVERLAY', None)
             try:                                       # the button prompts with the keyboard's keys (tools/port/keyfont.py)
-                kf = build_keyfont(rom or ROMFS)
+                kf = build_keyfont(ROMFS, mods)
                 if kf:
                     env['SMO_KEYFONT'] = kf
                 else:
@@ -1026,12 +1036,12 @@ class BuildClock:
     "[compile] done (...)") and the compiler's "k/n done". Each step's time comes from the last build on this PC
     (data/build_times.json); the first time a guess stands in (measured on a 16-thread PC), scaled by how fast the
     steps so far went. The compiler's time is spread over the jobs (scripts/setup.py: one per core but two), so its guess
-    is the compiler time divided by them. "extract" also brings the RomFS in: links on the same drive, else a copy of
-    about 5 GB (107 s from a hard disk)."""
+    is the compiler time divided by them. "extract" also brings the RomFS in: links, or read in place from another
+    drive; only from a hard disk onto a faster drive a copy of about 5 GB (107 s)."""
     GUESS = {'extract': 10, 'romfs': 1, 'fonts': 1, 'functions': 5, 'names': 60, 'lift': 15,
              'compile': 0, 'tables': 10, 'sdk': 5, 'link': 45}
     COMPILE_CPU = 2300                  # seconds of compiler time for all of main (clang 9 -O2: 2195 s measured)
-    COPY = 110                          # bringing the RomFS in from another drive
+    COPY = 110                          # copying the RomFS from a hard disk
     IO = ('extract', 'romfs', 'fonts')  # copying: says nothing about how fast this PC compiles
     FILE = os.path.join(DATA, 'build_times.json')
     STEP = re.compile(r'^\[(\w+)\]( done \()?')
@@ -1173,7 +1183,12 @@ def setup_build(path, progress=lambda s, **more: None):
                              encoding='utf-8', errors='replace', creationflags=NOWIN)
         last = ''
         drive = lambda p: os.path.splitdrive(os.path.abspath(p))[0].lower()
-        clock = BuildClock(found, other_drive=drive(path) != drive(REPO))
+        copy = False                            # tools/port/import_decrypted.py place_romfs: a copy only from a hard disk
+        if drive(path) != drive(REPO):
+            sys.path.insert(0, os.path.join(REPO, 'tools', 'port'))
+            import import_decrypted
+            copy = import_decrypted.drive_kind(path) == 'HDD' and import_decrypted.drive_kind(REPO) != 'HDD'
+        clock = BuildClock(found, other_drive=copy)
         lock = threading.Lock()
         running = [True]
 

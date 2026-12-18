@@ -1,5 +1,16 @@
 [
  {
+  "title": "0.9.1 Faster first build & lighter mods",
+  "date": "2026-12-18",
+  "text": "The first build no longer copies the game files when it does not have to, and mods no longer need a copy of the whole game.",
+  "items": [
+   "Game files on another fast drive are read where they are: about 5 GB less copying and up to two minutes saved on the first build",
+   "From a hard disk the files are still copied once, onto the faster drive: levels load about twice as fast from there",
+   "Mods: only the files a mod brings are prepared, the game looks there first and then in its own files",
+   "If the game files were moved, the launcher says so and asks for their folder again"
+  ]
+ },
+ {
   "title": "0.9 More frames, overlays in the game's style & more shared",
   "date": "2026-12-17",
   "text": "Faster frames and a quicker start, pop-ups and menus that look like the game's own, and in online play gold coins and checkpoint flags are now shared too.",

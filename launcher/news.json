@@ -1,5 +1,17 @@
 [
  {
+  "title": "0.9.2 Co-op: the shared Odyssey, versions & mods",
+  "date": "2026-12-18",
+  "text": "In online play the Odyssey is now shared too, and a game whose version or mods differ says exactly what differs instead of drifting apart.",
+  "items": [
+   "The Odyssey is shared: its repairs, its level and the kingdoms it can fly to; an Odyssey in view shows a new level at once",
+   "Joining with other mods or another version is refused with a message that names the mods and versions on both sides",
+   "The list of online games shows each game's version and mods; games of another version are dimmed",
+   "The launcher's Co-op page explains how to play together and what is shared",
+   "Older versions cannot play with 0.9.2: everyone needs to update"
+  ]
+ },
+ {
   "title": "0.9.1 Faster first build & lighter mods",
   "date": "2026-12-18",
   "text": "The first build no longer copies the game files when it does not have to, and mods no longer need a copy of the whole game.",

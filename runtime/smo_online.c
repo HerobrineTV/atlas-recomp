@@ -116,7 +116,7 @@ static void build(void) {
             Row *r = add(R_GAME, 0, t);
             r->game = i;
             snprintf(r->value, sizeof r->value, "%d/%d", O.games[i].players, O.games[i].max ? O.games[i].max : COOP_MAX_PLAYERS);
-            r->dim = !coop_mode_available(O.games[i].mode);
+            r->dim = !coop_mode_available(O.games[i].mode) || O.games[i].other;
         }
         if (!O.ngames) add(R_INFO, 0, "No games found yet");
     } else if (O.page == PG_HOST) {
@@ -237,13 +237,17 @@ static void draw(void) {
     }
     /* the details of the chosen row */
     const Row *c = O.n ? &O.rows[O.sel] : NULL;
-    char l1[128] = "", l2[128] = "", l3[128] = "", l4[128] = "";
+    char l1[128] = "", l2[128] = "", l3[128] = "", l4[128] = "", l5[128] = "";
     if (c && c->kind == R_GAME) {
         const CoopGame *g = &O.games[c->game];
         snprintf(l1, sizeof l1, "%s", g->host);
-        snprintf(l2, sizeof l2, "%s", coop_mode_name(g->mode));
-        snprintf(l3, sizeof l3, "%d of %d players%s", g->players, g->max ? g->max : COOP_MAX_PLAYERS, g->pw ? ", password" : "");
-        snprintf(l4, sizeof l4, "%s", g->kind == GAME_INVITE ? "invited you" : g->kind == GAME_FRIEND ? "a friend's game" : g->kind == GAME_LAN ? g->addr : "public");
+        snprintf(l2, sizeof l2, "%s, %d/%d%s", coop_mode_name(g->mode), g->players, g->max ? g->max : COOP_MAX_PLAYERS, g->pw ? ", password" : "");
+        snprintf(l3, sizeof l3, "%s", g->kind == GAME_INVITE ? "invited you" : g->kind == GAME_FRIEND ? "a friend's game" : g->kind == GAME_LAN ? g->addr : "public");
+        if (g->other) snprintf(l4, sizeof l4, "Other version: %s, Atlas %s", g->game[0] ? g->game : "?", g->app[0] ? g->app : "older");
+        else snprintf(l4, sizeof l4, "Version %s, Atlas %s", g->game[0] ? g->game : coop_game_version(), g->app[0] ? g->app : "?");
+        const char *mine = coop_mods_text();
+        if (!g->mods[0]) snprintf(l5, sizeof l5, "%s", mine[0] ? "No mods (you have mods)" : "No mods");
+        else snprintf(l5, sizeof l5, "%s%.18s%s", strcmp(g->mods, mine) ? "Other mods: " : "Mods: ", g->mods, strlen(g->mods) > 18 ? "..." : "");
     } else if (c && c->id == ACT_HOST) { snprintf(l1, sizeof l1, "Your own game"); snprintf(l2, sizeof l2, "Friends join you, and"); snprintf(l3, sizeof l3, "you choose the save file"); snprintf(l4, sizeof l4, "in the title menu after"); }
     else if (c && c->id == OPT_FOLLOW) { snprintf(l1, sizeof l1, "Follow the host"); snprintf(l2, sizeof l2, "on: everyone travels with"); snprintf(l3, sizeof l3, "the host. off: moons are shared"); snprintf(l4, sizeof l4, "only within a kingdom"); }
     else if (c && c->id == OPT_LOBBY) { snprintf(l1, sizeof l1, "Who can join"); snprintf(l2, sizeof l2, "Friends only: your Steam friends"); snprintf(l3, sizeof l3, "Private: only who you invite"); snprintf(l4, sizeof l4, "LAN: this network, no Steam"); }
@@ -252,9 +256,11 @@ static void draw(void) {
         ui_menu_window(d, scr, 150.0f + 3.0f, -150.0f - 5.0f, 610.0f + 3.0f, 150.0f - 3.0f, &A.corner_sh, 12.0f, 0x00000050);
         ui_menu_window(d, scr, 150.0f, -150.0f, 610.0f, 150.0f, &A.corner, 6.0f, 0xffffffffu);
         say(d, scr, l1, 180.0f, 105.0f, A.sel_scale, 0x4d4241ff, 0, 0);
-        say(d, scr, l2, 180.0f, 45.0f, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
-        say(d, scr, l3, 180.0f, 0.0f, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
-        say(d, scr, l4, 180.0f, -45.0f, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
+        float ly = l5[0] ? 55.0f : 45.0f, step = l5[0] ? 40.0f : 45.0f;
+        say(d, scr, l2, 180.0f, ly, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
+        say(d, scr, l3, 180.0f, ly - step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
+        say(d, scr, l4, 180.0f, ly - 2 * step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
+        if (l5[0]) say(d, scr, l5, 180.0f, ly - 3 * step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
     }
     /* the session's last news */
     uint32_t at = 0; const char *nt = coop_note(&at);
@@ -288,6 +294,12 @@ static int activate(const Row *r) {                       /* 1 = close the menu 
     if (r->kind == R_OPTION) { change(r, 1); return 0; }
     if (r->kind == R_GAME) {
         const CoopGame *g = &O.games[r->game];
+        if (g->other) {                                   /* it would be refused: say why at once */
+            char t[160]; snprintf(t, sizeof t, "The host has %s with Atlas Recomp %s, you have %s with %s", g->game[0] ? g->game : "another build",
+                                  g->app[0] ? g->app : "an older one", coop_game_version(), coop_app_version()[0] ? coop_app_version() : "?");
+            dbg_toast("ONLINE", "This game is another version", t);
+            return 0;
+        }
         if (!coop_mode_available(g->mode)) return 0;
         char pw[32] = "";
         if (g->pw && !ask_password(L"This online game has a password", pw, sizeof pw)) return 0;
@@ -391,6 +403,7 @@ void online_menu_run(void *pj) {
         if (changed) { draw(); snprintf(O.sig, sizeof O.sig, "%s", sig); }
         if (shot_dir && tick == 150) {                     /* TEST AID: the games page after the list had time to fill, then the host page */
             shot(shot_dir, "games");
+            for (int i = 0; i < O.n; i++) if (O.rows[i].kind == R_GAME) { O.sel = i; keep_visible(); draw(); shot(shot_dir, "game"); break; }   /* a game's details */
             O.page = PG_HOST; O.sel = 0; O.top = 0; build(); keep_visible(); draw(); shot(shot_dir, "host");
             O.page = PG_GAMES; O.sel = 0; O.top = 0; O.sig[0] = 0;
             if (!getenv("SMO_ONLINE_SHOT_JOIN")) break;     /* TEST AID: also join the first game listed, then the session page */
@@ -431,7 +444,7 @@ void online_frame(void) {
         if (shown != title_was) { title_was = shown; dbg_hint(shown ? (coop_state() ? "ONLINE GAME OPEN   F4 / X: online menu" : "ONLINE GAMES   F4 / X") : NULL); }
     }
     uint32_t at = 0; const char *nt = coop_note(&at);
-    if (at != note_seen) { note_seen = at; if (nt && nt[0]) dbg_toast("ONLINE", nt, ""); }
+    if (at != note_seen) { note_seen = at; if (nt && nt[0]) dbg_toast("ONLINE", nt, coop_note_detail()); }
 }
 
 /* ---------------------------------------------------------------- the title menu's own "Online" row

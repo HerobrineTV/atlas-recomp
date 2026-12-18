@@ -28,6 +28,7 @@
 #pragma pack(push, 1)
 typedef struct { uint32_t magic; uint16_t proto; uint16_t type; uint32_t size; uint64_t origin, dest; } Hdr;
 typedef struct { char name[COOP_NAME_MAX]; char version[64]; char password[32]; } Hello;
+typedef struct { char game[16]; char app[16]; char mods[1024]; } HelloMore;    /* after Hello (protocol 2 on) */
 #pragma pack(pop)
 
 enum { ST_IDLE, ST_HOST_OPENING, ST_HOSTING, ST_JOINING, ST_JOINED };
@@ -52,18 +53,94 @@ static char g_pending_join[32];                             /* a Steam "Join gam
 static char g_password[32];                                 /* host: asked of every joiner ("" = none); client: what it sends */
 static int g_lobby_kind;                                    /* host: COOP_LOBBY_* */
 static char g_note[160];                                    /* the last message for the player (the online menu shows it) */
+static char g_note_detail[224];                             /* its second line ("" = none) */
 static DWORD g_note_at;
 static void note(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt); vsnprintf(g_note, sizeof g_note, fmt, ap); va_end(ap);
+    g_note_detail[0] = 0;
     g_note_at = GetTickCount();
     printf("coop: %s\n", g_note);
 }
+static void note2(const char *title, const char *detail) {  /* a message with a second line: what differs */
+    snprintf(g_note, sizeof g_note, "%s", title);
+    snprintf(g_note_detail, sizeof g_note_detail, "%s", detail);
+    if (strlen(detail) >= sizeof g_note_detail) memcpy(g_note_detail + sizeof g_note_detail - 4, "...", 4);
+    g_note_at = GetTickCount();
+    printf("coop: %s: %s\n", title, detail);
+}
 const char *coop_note(uint32_t *when) { if (when) *when = g_note_at; return g_note; }
+const char *coop_note_detail(void) { return g_note_detail; }
+
+/* ---- what this game brings: its versions and its mods (SMO_MOD_LIST: "name|version;name|version", from the launcher) */
+static char g_mods[1024];                                   /* sorted, "name|version;..." : what is compared */
+static char g_mods_text[200];                               /* "Name 1.2, Other" : what is shown */
+const char *atlas_version(void);                            /* debug_menu.c */
+const char *coop_game_version(void) { return GAME_VERSION; }
+const char *coop_app_version(void) { return atlas_version(); }
+const char *coop_mods_text(void) { return g_mods_text; }
+static int mods_split(const char *s, char items[][96], int max) {   /* the entries of a "name|version;..." list */
+    int n = 0;
+    while (s && *s && n < max) {
+        const char *e = strchr(s, ';'); size_t k = e ? (size_t)(e - s) : strlen(s);
+        if (k && k < 96) { memcpy(items[n], s, k); items[n][k] = 0; n++; }
+        s = e ? e + 1 : NULL;
+    }
+    return n;
+}
+static int cmp_item(const void *a, const void *b) { return _stricmp((const char *)a, (const char *)b); }
+static void mods_text(const char *list, char *out, size_t cap) {    /* "name|1.2;other|" -> "name 1.2, other" */
+    static char it[48][96]; int n = mods_split(list, it, 48);
+    size_t k = 0; out[0] = 0;
+    for (int i = 0; i < n && k + 4 < cap; i++) {
+        char *bar = strchr(it[i], '|'); if (bar) *bar = 0;
+        k += (size_t)snprintf(out + k, cap - k, "%s%s%s%s", i ? ", " : "", it[i], bar && bar[1] ? " " : "", bar && bar[1] ? bar + 1 : "");
+    }
+    if (k >= cap && cap > 4) memcpy(out + cap - 4, "...", 4);
+}
+static void mods_init(void) {
+    static char it[48][96];
+    int n = mods_split(getenv("SMO_MOD_LIST"), it, 48);
+    qsort(it, (size_t)n, sizeof it[0], cmp_item);
+    size_t k = 0;
+    for (int i = 0; i < n && k + 100 < sizeof g_mods; i++) k += (size_t)snprintf(g_mods + k, sizeof g_mods - k, "%s%s", i ? ";" : "", it[i]);
+    mods_text(g_mods, g_mods_text, sizeof g_mods_text);
+    printf("coop: this game: %s, Atlas Recomp %s, %s%s\n", GAME_VERSION, atlas_version()[0] ? atlas_version() : "(version not known)",
+           g_mods_text[0] ? "mods: " : "no mods", g_mods_text);
+}
+/* What differs between two mod lists, said to one side: "you lack A 1.2; they lack B; C: you 1.0, they 1.1" ("" = none) */
+static void mods_diff(const char *mine, const char *theirs, const char *they, char *out, size_t cap) {
+    static char a[48][96], b[48][96];
+    int na = mods_split(mine, a, 48), nb = mods_split(theirs, b, 48);
+    char lack[400] = "", more[400] = "", diff[400] = "";
+    for (int i = 0; i < na; i++) {                          /* mine: the other one lacks it, or has another version */
+        char *ba = strchr(a[i], '|'); size_t ln = ba ? (size_t)(ba - a[i]) : strlen(a[i]);
+        int found = -1;
+        for (int j = 0; j < nb; j++) { char *bb = strchr(b[j], '|'); size_t lj = bb ? (size_t)(bb - b[j]) : strlen(b[j]); if (lj == ln && !_strnicmp(a[i], b[j], ln)) { found = j; break; } }
+        char t[120];
+        if (found < 0) { mods_text(a[i], t, sizeof t); snprintf(more + strlen(more), sizeof more - strlen(more), "%s%s", more[0] ? ", " : "", t); }
+        else if (_stricmp(a[i], b[found])) {
+            const char *vb = strchr(b[found], '|');
+            snprintf(diff + strlen(diff), sizeof diff - strlen(diff), "%s%.*s: you %s, %s %s", diff[0] ? "; " : "", (int)ln, a[i],
+                     ba && ba[1] ? ba + 1 : "?", they, vb && vb[1] ? vb + 1 : "?");
+        }
+    }
+    for (int j = 0; j < nb; j++) {                          /* theirs that I lack */
+        char *bb = strchr(b[j], '|'); size_t lj = bb ? (size_t)(bb - b[j]) : strlen(b[j]);
+        int found = 0;
+        for (int i = 0; i < na; i++) { char *ba = strchr(a[i], '|'); size_t ln = ba ? (size_t)(ba - a[i]) : strlen(a[i]); if (lj == ln && !_strnicmp(a[i], b[j], ln)) found = 1; }
+        if (!found) { char t[120]; mods_text(b[j], t, sizeof t); snprintf(lack + strlen(lack), sizeof lack - strlen(lack), "%s%s", lack[0] ? ", " : "", t); }
+    }
+    snprintf(out, cap, "%s%s%s%s%s%s%s%s%s%s", lack[0] ? "you lack " : "", lack, lack[0] && (more[0] || diff[0]) ? "; " : "",
+             more[0] ? they : "", more[0] ? (strcmp(they, "they") ? " lacks " : " lack ") : "", more, more[0] && diff[0] ? "; " : "", diff, "", "");
+}
 int coop_state(void) { return g_state; }
 static void lobby_info(void) {                              /* host: what the browser shows of this session */
     char n[8]; snprintf(n, sizeof n, "%d", g_npl);
     net_set_lobby_data("smorc_n", n);
     net_set_lobby_data("smorc_pw", g_password[0] ? "1" : "0");
+    net_set_lobby_data("smorc_game", GAME_VERSION);         /* the browser shows them (coop_net.c game_from_lobby) */
+    net_set_lobby_data("smorc_app", atlas_version());
+    net_set_lobby_data("smorc_mods", g_mods_text);
 }
 
 static const char *const mode_names[COOP_MODE_COUNT] = {"coop", "hideandseek", "tag", "freeroam"};
@@ -157,7 +234,20 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
     if (n < sizeof(Hdr)) return;
     Hdr h; memcpy(&h, d, sizeof h);
     if (h.magic != MAGIC || h.size != n - sizeof h) return;
-    if (h.proto != STEAM_NET_PROTOCOL) { if (h.type == COOP_MSG_HELLO && g_state == ST_HOSTING) raw(from, net_self(), 0, COOP_MSG_REJECT, "other network protocol version", 31, 1); return; }
+    if (h.proto != STEAM_NET_PROTOCOL) {                    /* another protocol: only the refusal is understood, both ways */
+        if (h.type == COOP_MSG_HELLO && g_state == ST_HOSTING) {
+            uint8_t b[sizeof(Hdr) + 96];                    /* sent in the joiner's protocol, so that it reads it */
+            int tn = snprintf((char *)b + sizeof(Hdr), 96, "another Atlas Recomp version (the host has %s)", atlas_version()[0] ? atlas_version() : "another one");
+            Hdr r = {MAGIC, h.proto, COOP_MSG_REJECT, (uint32_t)tn + 1, net_self(), 0}; memcpy(b, &r, sizeof r);
+            net_send(from, b, (uint32_t)(sizeof(Hdr) + (size_t)tn + 1), 1);
+            note("someone with another Atlas Recomp version could not join");
+        } else if (h.type == COOP_MSG_REJECT && g_state == ST_JOINING && (!g_host || from == g_host)) {
+            char t[160]; snprintf(t, sizeof t, "%.*s", (int)(h.size < 150 ? h.size : 150), (const char *)(d + sizeof h));
+            session_end(NULL);
+            note2("You cannot join: another Atlas Recomp version", t[0] ? t : "the host has another version");
+        }
+        return;
+    }
     const uint8_t *p = d + sizeof h;
     DWORD now = GetTickCount();
     EnterCriticalSection(&g_cs);
@@ -167,9 +257,29 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
         if (h.type == COOP_MSG_HELLO && h.size >= sizeof(Hello)) {
             Hello hi; memcpy(&hi, p, sizeof hi); hi.name[COOP_NAME_MAX - 1] = 0; hi.version[63] = 0;
             hi.password[31] = 0;
-            const char *why = strcmp(hi.version, g_version) ? "another game version or network protocol" : !coop_mode_available(g_set.mode) ? "the host's game mode is not playable yet"
+            HelloMore more; memset(&more, 0, sizeof more);
+            int has_more = h.size >= sizeof(Hello) + sizeof(HelloMore);
+            if (has_more) { memcpy(&more, p + sizeof(Hello), sizeof more); more.game[15] = more.app[15] = 0; more.mods[sizeof more.mods - 1] = 0; }
+            char vwhy[200] = "", vhost[200] = "", mwhy[300] = "", mhost[300] = "";
+            if (strcmp(hi.version, g_version) || (has_more && strcmp(more.app, atlas_version()))) {   /* the build, the protocol, Atlas Recomp */
+                const char *ha = atlas_version()[0] ? atlas_version() : "?", *cg = has_more && more.game[0] ? more.game : "another build",
+                           *ca = has_more && more.app[0] ? more.app : "an older one";
+                snprintf(vwhy, sizeof vwhy, "the host has %s with Atlas Recomp %s, you have %s with Atlas Recomp %s", GAME_VERSION, ha, cg, ca);
+                snprintf(vhost, sizeof vhost, "you have %s with Atlas Recomp %s, they have %s with Atlas Recomp %s", GAME_VERSION, ha, cg, ca);
+            } else if (has_more) {                            /* the same game, other mods: the game would not stay in step */
+                mods_diff(more.mods, g_mods, "the host", mwhy, sizeof mwhy);
+                mods_diff(g_mods, more.mods, "they", mhost, sizeof mhost);
+            }
+            const char *why = vwhy[0] ? NULL : mwhy[0] ? NULL : !coop_mode_available(g_set.mode) ? "the host's game mode is not playable yet"
                             : (g_password[0] && strcmp(hi.password, g_password)) ? "wrong password"
                             : (i < 0 && g_npl >= g_set.max_players) ? "the session is full" : NULL;
+            if (vwhy[0] || mwhy[0]) {                       /* REJECT "<kind>\n<what differs>": both sides are told what differs */
+                char t[520]; int tn = snprintf(t, sizeof t, "%s\n%s", vwhy[0] ? "another version" : "other mods", vwhy[0] ? vwhy : mwhy);
+                raw(from, net_self(), 0, COOP_MSG_REJECT, t, (uint32_t)(tn < (int)sizeof t ? tn : (int)sizeof t - 1) + 1, 1);
+                char tt[160]; snprintf(tt, sizeof tt, "%s cannot join: %s", hi.name, vwhy[0] ? "another version" : "other mods");
+                note2(tt, vwhy[0] ? vhost : mhost);
+                LeaveCriticalSection(&g_cs); return;
+            }
             if (why) { raw(from, net_self(), 0, COOP_MSG_REJECT, why, (uint32_t)strlen(why) + 1, 1); note("%s refused: %s", hi.name, why); LeaveCriticalSection(&g_cs); return; }
             int fresh = i < 0;
             if (i < 0) {
@@ -219,8 +329,17 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
             note("joined %s's game as player %d: %s, %s", g_npl ? g_pl[0].name : "the host", p[0] + 1, coop_mode_name(g_set.mode),
                    g_set.follow_host_world ? "everyone follows the host's kingdom" : "everyone travels alone");
         } else if (h.type == COOP_MSG_REJECT) {
-            char why[128]; snprintf(why, sizeof why, "the host refused: %.*s", (int)(h.size < 100 ? h.size : 100), (const char *)p);
+            char t[520]; snprintf(t, sizeof t, "%.*s", (int)(h.size < 512 ? h.size : 512), (const char *)p);
+            char *nl = strchr(t, '\n');
             LeaveCriticalSection(&g_cs);
+            if (nl) {                                       /* "<kind>\n<what differs>": the versions or the mods */
+                *nl = 0;
+                session_end(NULL);
+                char tt[160]; snprintf(tt, sizeof tt, "You cannot join: %s", t);
+                note2(tt, nl + 1);
+                return;
+            }
+            char why[160]; snprintf(why, sizeof why, "the host refused: %s", t);
             session_end(why);
             return;
         } else if (h.type == COOP_MSG_PLAYERS && h.size >= 1) {
@@ -252,7 +371,12 @@ static void send_hello(void) {
     snprintf(hi.name, sizeof hi.name, "%s", net_self_name());
     snprintf(hi.version, sizeof hi.version, "%s", g_version);
     snprintf(hi.password, sizeof hi.password, "%s", g_password);
-    raw(g_host, net_self(), g_host, COOP_MSG_HELLO, &hi, sizeof hi, 1);
+    uint8_t b[sizeof(Hello) + sizeof(HelloMore)]; HelloMore more; memset(&more, 0, sizeof more);
+    snprintf(more.game, sizeof more.game, "%s", GAME_VERSION);
+    snprintf(more.app, sizeof more.app, "%s", atlas_version());
+    snprintf(more.mods, sizeof more.mods, "%s", g_mods);
+    memcpy(b, &hi, sizeof hi); memcpy(b + sizeof hi, &more, sizeof more);
+    raw(g_host, net_self(), g_host, COOP_MSG_HELLO, b, sizeof b, 1);
 }
 
 static void on_event(int ev, uint64_t who, const char *text) {
@@ -478,6 +602,7 @@ void coop_init(void) {
     for (int i = 0; i < 0x100; i++) id = (id ^ ((const uint8_t *)(uintptr_t)GUEST_BASE)[i]) * 1099511628211ull;
     snprintf(g_version, sizeof g_version, "%d-%08x", STEAM_NET_PROTOCOL, (unsigned)(id ^ (id >> 32)));
     net_set_version_key(g_version);
+    mods_init();
     {   /* Steam at start (coop_net.c, net_steam_at_start): the game shows as playing, the overlay works; SMO_STEAM_AT_START=0
          * leaves it to the co-op menu, as before. Tests on UDP (SMO_COOP ... udp) do not open it. */
         const char *st = getenv("SMO_STEAM_AT_START"), *ac = getenv("SMO_COOP");

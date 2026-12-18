@@ -484,7 +484,7 @@
  "This copy is a git checkout: update it with git (git pull), not here.": "Diese Kopie ist ein Git-Checkout: Aktualisiere sie mit Git (git pull), nicht hier.",
  "Play together": "Zusammen spielen",
  "Co-op is in the game itself: in the title menu choose Online, or press F4 (X on the controller). Host a game and invite friends over Steam, or play over your network (LAN) without Steam. Everyone controls their own character.": "Koop steckt im Spiel selbst: Wähle im Titelmenü „Online“ oder drücke F4 (X am Controller). Eröffne ein Spiel und lade Freunde über Steam ein oder spiele ohne Steam im eigenen Netzwerk (LAN). Jeder steuert seine eigene Spielfigur.",
- "Everyone needs the same game version and the same mods as the host.": "Alle brauchen dieselbe Spielversion und dieselben Mods wie der Host.",
+ "Everyone needs the same game version, Atlas Recomp version and mods as the host. If something differs, the game says what, and the list of games shows each game's version and mods.": "Alle brauchen dieselbe Spielversion, dieselbe Atlas-Recomp-Version und dieselben Mods wie der Host. Unterscheidet sich etwas, sagt das Spiel, was, und die Spieleliste zeigt Version und Mods jedes Spiels.",
  "F9 opens the console: \"coop help\" lists every command, also for a game over an IP address.": "F9 öffnet die Konsole: „coop help“ zeigt alle Befehle, auch für ein Spiel über eine IP-Adresse.",
  "Shared by all players": "Für alle Spieler gleich",
  "The other players as their own characters, with their name, costume and captures": "Die anderen Spieler als eigene Spielfiguren, mit Namen, Outfit und Verwandlungen",
@@ -493,8 +493,6 @@
  "The host's save: your own save is backed up and comes back afterwards": "Der Spielstand des Hosts: dein eigener wird gesichert und kommt danach zurück",
  "Everyone follows the host to another kingdom (the host can turn this off)": "Alle folgen dem Host ins nächste Königreich (der Host kann das abschalten)",
  "Still to come": "Kommt noch",
- "A notice when a mod or the version differs, instead of a game out of sync": "Ein Hinweis, wenn sich Mods oder die Version unterscheiden, statt eines Spiels, das auseinanderläuft",
- "The version and mods of public games in the list": "Version und Mods öffentlicher Spiele in der Liste",
  "Game modes: hide & seek, tag, free roam": "Spielmodi: Verstecken, Fangen, Freies Spiel",
  "The Odyssey: its repairs, its level and the kingdoms it can fly to": "Die Odyssey: ihre Reparaturen, ihre Ausbaustufe und die Königreiche, die sie anfliegen kann"
 }

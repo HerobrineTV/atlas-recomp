@@ -12,13 +12,14 @@ Co-op over Steam: invite friends, everyone controls their own character in the s
 4. **World sync (done):** moons (multi moons too), purple coins, gold coins, broken objects, checkpoint flags, the
    Odyssey (status, level, unlocked kingdoms) and everyone following the host to another kingdom (below).
    `runtime/coop_world.c`. Moons and purple coins are shared in every kingdom.
-5. **Mods and versions (to do):**
-   - *Missing mod notice:* when a joining player lacks a mod the host uses (or has one the host doesn't), both sides
-     get a message that names the mod, instead of the game going out of sync.
-   - *Version mismatch notice:* when the net protocol or game build differs, the player gets a message that says which
-     versions they and the host have. Today such a lobby is just filtered out by `smorc_version` (below).
-   - *Mods and versions in public lobbies:* the lobby browser shows each public lobby's version and mods (with their
-     versions), so players see before joining whether they can.
+5. **Mods and versions (done):** see "Versions and mods" below.
+   - *Other mods:* when a joining player lacks a mod the host uses, has one the host doesn't, or has another version
+     of one, the host refuses the join and both sides get a pop-up that names the mods, instead of the game going out
+     of sync.
+   - *Another version:* when the game version, the Atlas Recomp version or the net protocol differ, the pop-up says
+     which versions the player and the host have.
+   - *In the list:* the online menu shows every game's version and mods; a game of another version is dimmed and
+     says why when chosen.
 
 The first mode is the co-op playthrough. The session carries a game mode from the start, so hide and seek, tag and free
 roam use the same players, roles (hider, seeker, it) and host settings and only add their own messages.
@@ -119,9 +120,22 @@ Every lobby we create carries two metadata keys:
 | `smorc_project` | the project key (`STEAM_LOBBY_PROJECT`) |
 | `smorc_version` | `<net protocol>-<game build id>` |
 
-Every lobby search filters on both keys with "equal". We never list other Spacewar lobbies, and other programs don't see
-ours. A joined lobby is checked once more before any data is sent. Players with different game versions or protocol
-versions never meet.
+| `smorc_game` | the game version (1.0.0, 1.4.1) |
+| `smorc_app` | the Atlas Recomp version (`launcher/version.txt`) |
+| `smorc_mods` | the host's mods for people: `Name 1.2, Other` |
+
+The online menu's search filters on the project key with "equal". We never list other Spacewar lobbies, and other
+programs don't see ours. Lobbies of another `smorc_version` are listed dimmed, with their versions, and cannot be
+joined; `coop list` and joining filter on both keys, and a joined lobby is checked once more before any data is sent.
+
+## Versions and mods
+
+The launcher passes the mods that are on to the game, with their versions: `SMO_MOD_LIST=name|version;name|version`
+(`launcher/server.py`, `Game.start`). A joining game's HELLO carries its game version, Atlas Recomp version and that
+list; the host compares them with its own (`runtime/coop.c`). If the versions differ, or a mod is missing on one side or
+has another version, the host refuses with a REJECT whose text names what differs, and shows the same as a pop-up
+itself. A game of an older net protocol gets the refusal in its own protocol, so it can read it. LAN games announce the
+same (beacon `SMOCLAN2`); the online menu shows a game's version and mods in its details.
 
 ## Host rights
 
@@ -265,7 +279,9 @@ its placement id) in their save and raise it (`CheckpointFlag::setAfter`), so it
 found, crashed, repaired, attacked by the boss, repaired by the crashed boss), its level (moons given to it, up to 9)
 and the unlocked kingdoms. Each game sends it when it changes and every 5 s (`COOP_MSG_HOME`); the others take the
 higher status and level and unlock the kingdoms they lack with the game's own `GameProgressData::unlockNextWorld`, so the
-route chosen on the world map comes too. An Odyssey on screen shows a new status once its stage is made again.
+route chosen on the world map comes too. The Odyssey on screen asks for the status by itself every frame; its level and moon meter are set up again
+(`rs::setupHomeMeter`, on the Odyssey found by `ShineTowerRocket::initAfterPlacement`, also out of view) when another
+player changed them.
 `SMO_WORLD_HOME_AT=<stage frames>` (TEST) raises the Odyssey's level by one in this game,
 `SMO_WORLD_UNLOCK_AT=<stage frames>:<world id>` (TEST) unlocks that kingdom in this game.
 

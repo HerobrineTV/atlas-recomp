@@ -16,6 +16,8 @@ named "<id>(<zone>[<the zone's id in the stage>])", the way the game names place
 stage as reached the same way, without starting at them (a test that goes on to them later). A world's first visit starts
 at the ship whatever the checkpoint is: --visited marks the world as visited before (GameProgressData.IsFirstTimeWorld).
 --scenario sets the world's scenario (WorldInfo[world].ScenarioNo), which picks the objects a kingdom's stages place.
+--home-status sets the Odyssey's status (GameProgressData.HomeStatus: 1 activated, 2 launched, ... 7), --home-level its
+level (HomeLevel): a co-op test of the Odyssey starts with one that is out.
 Strings that are not in the file's string table are inserted in sorted order (the indices of the strings after them
 move up, every offset behind the table moves by the table's growth).
 """
@@ -128,7 +130,7 @@ def restart_of(stage, flag):
     raise SystemExit('%s: no checkpoint flag %s with a start point (PlayerRestartPos)' % (name, fid))
 
 
-def warp(d, stage, world, scenario=None, checkpoint=None, visited=False, start='', reached=()):
+def warp(d, stage, world, scenario=None, checkpoint=None, visited=False, start='', reached=(), home=()):
     if d[:2] != b'YB' or struct.unpack_from('<H', d, 2)[0] not in (2, 3):
         raise SystemExit('not a little-endian BYML version 2 or 3')
     key_off, str_off, root_off = struct.unpack_from('<III', d, 4)
@@ -175,6 +177,10 @@ def warp(d, stage, world, scenario=None, checkpoint=None, visited=False, start='
         if typ != 0xC0 or world >= len(items):
             raise SystemExit('GameProgressData.IsFirstTimeWorld has no entry for world %d' % world)
         set_value(out, items[world][0], items[world][1], 0xD0, 0, 'IsFirstTimeWorld[%d]' % world)
+    for key, value in home:                             # the Odyssey: (b'HomeStatus' / b'HomeLevel', value)
+        pos, typ = dict_entry(out, root, keys, b'GameProgressData')
+        pos, typ = dict_entry(out, struct.unpack_from('<I', out, pos)[0], keys, key)
+        set_value(out, pos, typ, 0xD1, value, 'GameProgressData.' + key.decode())
     if flags:                                           # a flag to start at must be one the file has reached: a free entry takes it
         pos, typ = dict_entry(out, root, keys, b'Checkpoint')
         entries = []
@@ -207,6 +213,8 @@ def main():
     ap.add_argument('--reached', action='append', default=[], metavar='FLAG',
                     help='another checkpoint flag of the stage that counts as reached (the start point stays)')
     ap.add_argument('--file', help='game file to change (default: the only FileN.bin)')
+    ap.add_argument('--home-status', type=int, help="the Odyssey's status (GameProgressData.HomeStatus, 0..7)")
+    ap.add_argument('--home-level', type=int, help="the Odyssey's level (GameProgressData.HomeLevel, 0..9)")
     a = ap.parse_args()
     if os.path.exists(a.out):
         sys.exit('%s exists: give a new folder' % a.out)
@@ -219,7 +227,8 @@ def main():
     if zlib.crc32(raw[4:]) & 0xffffffff != crc:
         sys.exit('%s: the CRC-32 in the header does not match: not a game file of the kind this tool knows' % name)
     start = restart_of(a.stage, a.checkpoint) if a.checkpoint else ''
-    data, nslots = warp(raw[16:16 + size], a.stage, world, a.scenario, a.checkpoint, a.visited, start, a.reached)
+    home = [(k, v) for k, v in ((b'HomeStatus', a.home_status), (b'HomeLevel', a.home_level)) if v is not None]
+    data, nslots = warp(raw[16:16 + size], a.stage, world, a.scenario, a.checkpoint, a.visited, start, a.reached, home)
     body = struct.pack('<III', ver, unk, len(data)) + data
     if len(body) + 4 > len(raw):
         sys.exit('the new data does not fit the file')
@@ -227,10 +236,11 @@ def main():
     shutil.copytree(a.save, a.out)
     with open(os.path.join(a.out, name), 'wb') as f:
         f.write(struct.pack('<I', zlib.crc32(body) & 0xffffffff) + body)
-    print('%s: %s -> stage %s, world %d%s%s%s%s (%d value slots checked, data %d -> %d bytes)' % (
+    print('%s: %s -> stage %s, world %d%s%s%s%s%s (%d value slots checked, data %d -> %d bytes)' % (
         a.out, name, a.stage, world, '' if a.scenario is None else ', scenario %d' % a.scenario,
         ', checkpoint %s (start point %s)' % (a.checkpoint, start) if a.checkpoint else '', ', visited before' if a.visited else '',
-        ', also reached: %s' % ' '.join(a.reached) if a.reached else '', nslots, size, len(data)))
+        ', also reached: %s' % ' '.join(a.reached) if a.reached else '',
+        ''.join(', %s %d' % (k.decode(), v) for k, v in home), nslots, size, len(data)))
 
 
 if __name__ == '__main__':

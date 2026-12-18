@@ -1026,12 +1026,12 @@ int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int wi
  * the one file every build and release carries: found from the exe's folder upwards, build\bin or build\<target>\bin);
  * NULL when the title screen is not shown or no version is known */
 int online_title_screen(void);                                  /* smo_online.c */
-const char *title_version_line(void) {
-    static char line[40]; static int done;
+const char *atlas_version(void) {                               /* "0.9.2", "" when not known (also coop.c) */
+    static char ver[24]; static int done;
     if (!done) {
         done = 1;
         char dir[MAX_PATH]; DWORD n = GetModuleFileNameA(NULL, dir, MAX_PATH);
-        for (int up = 0; n && n < MAX_PATH && up < 5 && !line[0]; up++) {
+        for (int up = 0; n && n < MAX_PATH && up < 5 && !ver[0]; up++) {
             char *sl = strrchr(dir, '\\'); if (!sl) break;
             *sl = 0;
             char p[MAX_PATH + 32]; snprintf(p, sizeof p, "%s\\launcher\\version.txt", dir);
@@ -1039,8 +1039,17 @@ const char *title_version_line(void) {
             if (!f) continue;
             char v[24] = {0}; size_t r = fread(v, 1, sizeof v - 1, f); fclose(f);
             v[r] = 0; v[strcspn(v, "\r\n \t")] = 0;
-            if (v[0]) snprintf(line, sizeof line, "Atlas Recomp v%s", v);
+            snprintf(ver, sizeof ver, "%s", v);
+            if (ver[0]) break;
         }
+    }
+    return ver;
+}
+const char *title_version_line(void) {
+    static char line[40]; static int done;
+    if (!done) {
+        done = 1;
+        if (atlas_version()[0]) snprintf(line, sizeof line, "Atlas Recomp v%s", atlas_version());
         if (getenv("SMO_TITLE_VERSION") && !atoi(getenv("SMO_TITLE_VERSION"))) line[0] = 0;    /* off: SMO_TITLE_VERSION=0 */
         printf("title screen: version line %s%s\n", line[0] ? "" : "off", line);
     }

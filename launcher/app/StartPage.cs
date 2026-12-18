@@ -160,7 +160,7 @@ public partial class MainWindow
         var how = Card(V(12,
             Text(T("Play together"), "h2"),
             Text(T("Co-op is in the game itself: in the title menu choose Online, or press F4 (X on the controller). Host a game and invite friends over Steam, or play over your network (LAN) without Steam. Everyone controls their own character.")),
-            Text(T("Everyone needs the same game version and the same mods as the host.")),
+            Text(T("Everyone needs the same game version, Atlas Recomp version and mods as the host. If something differs, the game says what, and the list of games shows each game's version and mods.")),
             Text(T("F9 opens the console: \"coop help\" lists every command, also for a game over an IP address.")),
             Text(T(LegalValve), "legal")), 24);
         var shared = Card(V(10,
@@ -173,9 +173,7 @@ public partial class MainWindow
                  "Everyone follows the host to another kingdom (the host can turn this off)")), 24);
         var next = Card(V(10,
             Text(T("Still to come"), "h3"),
-            List("A notice when a mod or the version differs, instead of a game out of sync",
-                 "The version and mods of public games in the list",
-                 "Game modes: hide & seek, tag, free roam")), 24);
+            List("Game modes: hide & seek, tag, free roam")), 24);
         var cards = V(16, how, shared, next);           // one column, all cards as wide as the widest
         cards.MaxWidth = 820;
         cards.HorizontalAlignment = HorizontalAlignment.Left;

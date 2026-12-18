@@ -139,6 +139,9 @@ typedef struct {
     char addr[48];               /* LAN: address:port */
     char host[48];               /* the host's name (UTF-8) */
     int mode, players, max, pw;  /* pw: a password is asked */
+    int other;                   /* another game version or network protocol: it cannot be joined (shown dimmed) */
+    char game[16], app[16];      /* the host's game version (1.0.0 / 1.4.1) and Atlas Recomp version ("" = older) */
+    char mods[200];              /* the host's mods, "Name 1.2, Other" ("" = none) */
     uint32_t seen;               /* GetTickCount of the last news of it */
 } CoopGame;
 void net_browse_start(void);                  /* (again) ask Steam for lobbies, friends' games; listen for LAN games */
@@ -154,5 +157,10 @@ void coop_leave(void);
 int  coop_invite(void);
 int  coop_state(void);                        /* 0 idle, 1 opening, 2 hosting, 3 joining, 4 joined */
 const char *coop_note(uint32_t *when);        /* the last message of the session for the player (and its GetTickCount) */
+const char *coop_note_detail(void);           /* a second line to it ("" = none): what differs when a join was refused */
+/* What this game brings to a session: the versions and the mods (SMO_MOD_LIST from the launcher, "name|version;...") */
+const char *coop_game_version(void);          /* GAME_VERSION: 1.0.0 / 1.4.1 */
+const char *coop_app_version(void);           /* Atlas Recomp's version (launcher\version.txt), "" if not known */
+const char *coop_mods_text(void);             /* "Name 1.2, Other" for people ("" = no mods) */
 
 #endif

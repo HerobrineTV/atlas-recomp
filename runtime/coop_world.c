@@ -38,7 +38,7 @@ typedef struct { int32_t status, level, nworld; uint8_t unlocked[MAX_WORLDS]; } 
 #pragma pack(pop)
 int coop_save_synced(void);                 /* coop_save.c: this game plays the session's save */
 
-static struct { uint64_t world_id, got_shine_actor, set_got, change_ctor, change, coin_find, save_frame, pid_create, pid_string, is_alive, add_coin, cp_is_got, cp_set, cp_after, unlock, is_unlock, world_num; } F;
+static struct { uint64_t world_id, got_shine_actor, set_got, change_ctor, change, coin_find, save_frame, pid_create, pid_string, is_alive, add_coin, cp_is_got, cp_set, cp_after, unlock, is_unlock, world_num, home_meter, home_alive; } F;
 static CRITICAL_SECTION g_lock;
 static volatile LONG g_ready;
 
@@ -306,12 +306,26 @@ static void checkpoints_tick(Ctx *c, uint64_t holder, const char *my_stage) {
  * game's setters takes the next step only), the Odyssey's level (moons given to it, up to 9) and which kingdoms are
  * unlocked (a byte each; GameProgressData::unlockNextWorld(world id) unlocks one once, with the route it opens). Each
  * game sends its state when it changes and every 5 s (COOP_MSG_HOME); the others take the higher status and level and
- * unlock what they lack through unlockNextWorld, the game's own path. An Odyssey on screen shows a new status when its
- * stage is made again. */
+ * unlock what they lack through unlockNextWorld, the game's own path. The Odyssey on screen (ShineTowerRocket) asks for
+ * the status every frame by itself; its level and moon meter are set up once (rs::setupHomeMeter, when it appears), so
+ * after a change from another player that is done again (also when it is out of view, where its control() does not run). */
 static uint32_t HOME_DATA = 1704, HOME_STATUS = 52, HOME_LEVEL = 56;      /* read from the game's code (coop_world_install) */
 static HomeMsg g_home_in; static int g_home_fresh;                         /* network thread -> game thread */
 static HomeMsg g_home_seen; static int g_home_sent_frame = -1000;
 static int g_home_applying;
+static uint64_t g_rocket[4]; static int g_nrocket;                          /* the Odysseys placed in this stage */
+static void rocket_hook(Ctx *c, void (*original)(Ctx *c)) {               /* ShineTowerRocket::initAfterPlacement() */
+    uint64_t self = c->x[0];
+    original(c);
+    if (g_nrocket < 4) g_rocket[g_nrocket++] = self;
+}
+static void home_redraw(Ctx *c) {                                          /* its level and meter, after another player's change */
+    for (int i = 0; i < g_nrocket && F.home_meter; i++) {
+        uint64_t alive = gcall(c, F.home_alive, g_rocket[i], 0, 0, 0) & 1;
+        if (alive) gcall(c, F.home_meter, g_rocket[i], 0, 0, 0);
+        if (alive) printf("coop: the Odyssey here shows the change\n");   /* one not out yet sets its meter up when it comes out */
+    }
+}
 static int home_state(Ctx *c, uint64_t file, HomeMsg *m) {
     uint64_t pd = *(uint64_t *)(uintptr_t)(file + HOME_DATA);
     if (!pd) return 0;
@@ -343,6 +357,7 @@ static void home_tick(Ctx *c, uint64_t file) {
         if (in.level > now.level && in.level <= 9) {
             printf("coop: the Odyssey's level %d -> %d (another player)\n", now.level, in.level);
             *(int32_t *)(uintptr_t)(pd + HOME_LEVEL) = in.level;
+            home_redraw(c);
         }
         for (int i = 0; i < in.nworld && i < now.nworld; i++)
             if (in.unlocked[i] && !now.unlocked[i]) {
@@ -363,7 +378,7 @@ static void home_tick(Ctx *c, uint64_t file) {
 }
 
 /* StageScene::init (coop_enemy.c's hook): a new stage, its moon actors come with it */
-void coop_world_scene_begin(void) { g_nshine = 0; g_ncoin = 0; g_nbrk = 0; g_ncp = 0; g_stage_made = 0; }
+void coop_world_scene_begin(void) { g_nrocket = 0; g_nshine = 0; g_ncoin = 0; g_nbrk = 0; g_ncp = 0; g_stage_made = 0; }
 static void shine_init_hook(Ctx *c, void (*original)(Ctx *c)) {   /* Shine::init(const ActorInitInfo&) */
     uint64_t self = c->x[0];
     original(c);
@@ -655,8 +670,12 @@ void coop_world_install(void) {
             ok = (a & 0xffc003ffu) == 0xf9400100u && (b & 0xffc003ffu) == 0xb9400008u && (d & 0xffc003ffu) == 0xb9400000u;
             if (ok) { HOME_DATA = ((a >> 10) & 0xfff) * 8; HOME_STATUS = ((b >> 10) & 0xfff) * 4; HOME_LEVEL = ((d >> 10) & 0xfff) * 4; }
         }
-        if (ok && !modapi_hook_name("_ZN16GameProgressData15unlockNextWorldEi", unlock_hook))
+        if (ok && !modapi_hook_name("_ZN16GameProgressData15unlockNextWorldEi", unlock_hook)) {
             printf("coop: the Odyssey is shared\n");
+            F.home_meter = modapi_symbol("_ZN2rs14setupHomeMeterEPN2al9LiveActorE");
+            F.home_alive = modapi_symbol("_ZN2al7isAliveEPKNS_9LiveActorE");
+            if (!F.home_meter || !F.home_alive || modapi_hook_name("_ZN16ShineTowerRocket18initAfterPlacementEv", rocket_hook)) { F.home_meter = 0; printf("coop: an Odyssey on screen shows changes of the others only in its next stage\n"); }
+        }
         else { F.unlock = 0; printf("coop: the Odyssey is not shared in this game version (its data is not as expected)\n"); }
     }
     g_ready = 1;

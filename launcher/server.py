@@ -913,6 +913,13 @@ class Game:
                 env['SMO_ENGINE_HZ'] = s['engine_hz']
             else:
                 env.pop('SMO_ENGINE_HZ', None)
+            # what co-op compares: every mod that is on, with its version (runtime/coop.c, a joiner's mods must match the host's)
+            on = [m for m in mod_list() if m['enabled'] and (m['romfs'] or m['code'] or m['exefs'])]
+            clean = lambda t: str(t).replace(';', ',').replace('|', '/').strip()
+            if on:
+                env['SMO_MOD_LIST'] = ';'.join('%s|%s' % (clean(m['name']) or m['id'], clean(m['version'])) for m in on)
+            else:
+                env.pop('SMO_MOD_LIST', None)
             code = [m for m in mod_list() if m['enabled'] and m['code']]
             if code:
                 env['SMO_MODS'] = ';'.join('%s|%s' % (m['id'], os.path.join(MODS, m['id'])) for m in code)

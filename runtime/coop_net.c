@@ -236,7 +236,8 @@ static CoopGame *game_slot(int kind, uint64_t lobby, const char *addr) {      /*
     return g;
 }
 static void game_from_lobby(int kind, uint64_t lobby) {                       /* a Steam lobby with our keys, from its metadata */
-    if (!lobby_is_ours(lobby)) return;
+    const char *pk = S.get_lobby_data(S.mm, lobby, STEAM_LOBBY_KEY_PROJECT);
+    if (!pk || strcmp(pk, STEAM_LOBBY_PROJECT)) return;                       /* another version is listed too, dimmed: one sees why */
     EnterCriticalSection(&g_lock);
     CoopGame *g = game_slot(kind, lobby, NULL);
     if (g) {
@@ -248,6 +249,10 @@ static void game_from_lobby(int kind, uint64_t lobby) {                       /*
         g->pw = pw && pw[0] == '1';
         g->players = n && n[0] ? atoi(n) : S.num_members(S.mm, lobby);
         g->max = S.member_limit ? S.member_limit(S.mm, lobby) : COOP_MAX_PLAYERS;
+        g->other = !lobby_is_ours(lobby);
+        const char *gv = S.get_lobby_data(S.mm, lobby, "smorc_game"), *av = S.get_lobby_data(S.mm, lobby, "smorc_app"), *mv = S.get_lobby_data(S.mm, lobby, "smorc_mods");
+        snprintf(g->game, sizeof g->game, "%s", gv ? gv : ""); snprintf(g->app, sizeof g->app, "%s", av ? av : "");
+        snprintf(g->mods, sizeof g->mods, "%s", mv ? mv : "");
         g->seen = GetTickCount();
     }
     LeaveCriticalSection(&g_lock);
@@ -580,7 +585,9 @@ int net_steam_at_start(int wait_ms) {
 #define LAN_PORT 27030
 static SOCKET g_lan_rx = INVALID_SOCKET, g_lan_tx = INVALID_SOCKET;
 #pragma pack(push, 1)
-typedef struct { char magic[8]; char version[64]; char host[48]; uint8_t mode, players, max, pw; uint16_t port; } LanBeacon;
+typedef struct { char magic[8]; char version[64]; char host[48]; uint8_t mode, players, max, pw; uint16_t port;
+                 char game[16], app[16], mods[200]; } LanBeacon;   /* SMOCLAN2; SMOCLAN1 (older) ends after port */
+#define LAN_BEACON_V1 (8 + 64 + 48 + 4 + 2)
 #pragma pack(pop)
 void net_lan_beacon(const char *host, int mode, int players, int max, int pw, int port) {
     lock_init();
@@ -590,8 +597,10 @@ void net_lan_beacon(const char *host, int mode, int players, int max, int pw, in
         BOOL on = TRUE; setsockopt(g_lan_tx, SOL_SOCKET, SO_BROADCAST, (char *)&on, sizeof on);
     }
     LanBeacon b; memset(&b, 0, sizeof b);
-    memcpy(b.magic, "SMOCLAN1", 8);
+    memcpy(b.magic, "SMOCLAN2", 8);
     snprintf(b.version, sizeof b.version, "%s", g_version_key);
+    snprintf(b.game, sizeof b.game, "%s", coop_game_version()); snprintf(b.app, sizeof b.app, "%s", coop_app_version());
+    snprintf(b.mods, sizeof b.mods, "%s", coop_mods_text());
     snprintf(b.host, sizeof b.host, "%s", host);
     b.mode = (uint8_t)mode; b.players = (uint8_t)players; b.max = (uint8_t)max; b.pw = (uint8_t)pw; b.port = (uint16_t)port;
     struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(LAN_PORT);
@@ -617,8 +626,7 @@ void net_browse_start(void) {
     lan_listen();
     if (!net_steam_ready()) return;
     if (S.distance) S.distance(S.mm, 3);                   /* k_ELobbyDistanceFilterWorldwide */
-    S.filter(S.mm, STEAM_LOBBY_KEY_PROJECT, STEAM_LOBBY_PROJECT, 0);
-    S.filter(S.mm, STEAM_LOBBY_KEY_VERSION, g_version_key, 0);
+    S.filter(S.mm, STEAM_LOBBY_KEY_PROJECT, STEAM_LOBBY_PROJECT, 0);   /* every version: another one is shown dimmed */
     S.call_list_quiet = 1;
     S.call_list = S.request_list(S.mm);
     friends_games();
@@ -627,11 +635,15 @@ void net_browse_poll(void) {
     if (g_lan_rx == INVALID_SOCKET) return;
     for (;;) {
         LanBeacon b; struct sockaddr_in from; int fl = sizeof from;
+        memset(&b, 0, sizeof b);
         int n = recvfrom(g_lan_rx, (char *)&b, sizeof b, 0, (struct sockaddr *)&from, &fl);
-        if (n < (int)sizeof b) break;
-        if (memcmp(b.magic, "SMOCLAN1", 8)) continue;
-        b.version[63] = 0; b.host[47] = 0;
-        if (strcmp(b.version, g_version_key)) continue;
+        if (n < 0) { if (WSAGetLastError() == WSAEMSGSIZE) continue; break; }
+        if (n < LAN_BEACON_V1) continue;
+        int v2 = n >= (int)sizeof b && !memcmp(b.magic, "SMOCLAN2", 8);
+        if (!v2 && memcmp(b.magic, "SMOCLAN1", 8)) continue;
+        if (!v2) memset(b.game, 0, sizeof b.game + sizeof b.app + sizeof b.mods);
+        b.version[63] = 0; b.host[47] = 0; b.game[15] = b.app[15] = 0; b.mods[sizeof b.mods - 1] = 0;
+        int other = strcmp(b.version, g_version_key) != 0;
         char addr[48]; snprintf(addr, sizeof addr, "%s:%u", inet_ntoa(from.sin_addr), (unsigned)b.port);
         if (from.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
             int dup = 0;                                   /* the loopback copy of a beacon also heard by broadcast */
@@ -642,7 +654,8 @@ void net_browse_poll(void) {
         }
         EnterCriticalSection(&g_lock);
         CoopGame *g = game_slot(GAME_LAN, 0, addr);
-        if (g) { snprintf(g->host, sizeof g->host, "%s", b.host); g->mode = b.mode; g->players = b.players; g->max = b.max; g->pw = b.pw; g->seen = GetTickCount(); }
+        if (g) { snprintf(g->host, sizeof g->host, "%s", b.host); g->mode = b.mode; g->players = b.players; g->max = b.max; g->pw = b.pw; g->seen = GetTickCount();
+                 g->other = other; snprintf(g->game, sizeof g->game, "%s", b.game); snprintf(g->app, sizeof g->app, "%s", b.app); snprintf(g->mods, sizeof g->mods, "%s", b.mods); }
         LeaveCriticalSection(&g_lock);
     }
     DWORD now = GetTickCount();

@@ -42,6 +42,7 @@ enum {
     COOP_MSG_BREAK,                  /*   an object broken in a stage (a brick, a rock, a crate ...): gone for all (coop_world.c) */
     COOP_MSG_COINS,                  /*   a change of the coin count (got, paid, lost): the same for all (coop_world.c), reliable */
     COOP_MSG_CHECKPOINT,             /*   a checkpoint flag a player reached: got for all (coop_world.c), reliable */
+    COOP_MSG_HOME,                   /*   the Odyssey: status, level, unlocked kingdoms (coop_world.c), reliable */
     COOP_MSG_MODE_FIRST   = 0x400,   /* game-mode events (hide and seek: roles, tagged, round timer, ...) */
 };
 

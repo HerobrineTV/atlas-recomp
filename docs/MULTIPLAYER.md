@@ -9,9 +9,9 @@ Co-op over Steam: invite friends, everyone controls their own character in the s
    comes back (below). `runtime/coop_save.c`.
 3. **The other players in the level (done):** Mario, cap, animation, costume and captures of every player, the
    enemies shared by all, each player's name above them (below). `runtime/coop_player.c`, `runtime/coop_enemy.c`.
-4. **World sync (first part):** moons (multi moons too), purple coins, gold coins, broken objects, checkpoint flags and
-   everyone following the host to another kingdom (below). `runtime/coop_world.c`. Moons and purple coins are shared in
-   every kingdom. Still to come: other world state (the Odyssey's state).
+4. **World sync (done):** moons (multi moons too), purple coins, gold coins, broken objects, checkpoint flags, the
+   Odyssey (status, level, unlocked kingdoms) and everyone following the host to another kingdom (below).
+   `runtime/coop_world.c`. Moons and purple coins are shared in every kingdom.
 5. **Mods and versions (to do):**
    - *Missing mod notice:* when a joining player lacks a mod the host uses (or has one the host doesn't), both sides
      get a message that names the mod, instead of the game going out of sync.
@@ -260,6 +260,14 @@ away in this game.
 its placement id) in their save and raise it (`CheckpointFlag::setAfter`), so it is on everyone's map to warp to
 (`COOP_MSG_CHECKPOINT`). A flag of a stage a game is not in waits until it goes there. `SMO_WORLD_CP_AT=<stage frames>`
 (TEST) reaches the first flag of the stage not yet reached.
+
+**The Odyssey:** its state in the save (`GameProgressData`) is a status that only goes up (activated, launched, Bowser
+found, crashed, repaired, attacked by the boss, repaired by the crashed boss), its level (moons given to it, up to 9)
+and the unlocked kingdoms. Each game sends it when it changes and every 5 s (`COOP_MSG_HOME`); the others take the
+higher status and level and unlock the kingdoms they lack with the game's own `GameProgressData::unlockNextWorld`, so the
+route chosen on the world map comes too. An Odyssey on screen shows a new status once its stage is made again.
+`SMO_WORLD_HOME_AT=<stage frames>` (TEST) raises the Odyssey's level by one in this game,
+`SMO_WORLD_UNLOCK_AT=<stage frames>:<world id>` (TEST) unlocks that kingdom in this game.
 
 **Follow the host** (on by default): the host tells everyone its kingdom and stage (`COOP_MSG_WORLD`, every 3 s and
 when it changes). A client in another kingdom goes there as soon as the host is in that kingdom's home stage (where the

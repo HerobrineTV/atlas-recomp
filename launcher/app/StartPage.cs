@@ -156,18 +156,30 @@ public partial class MainWindow
     // ------------------------------------------------------------------ CO-OP
     Control CoopPage()
     {
-        var ticks = V(4,
-            Text("•  " + T("Lobby & invites over Steam")),
-            Text("•  " + T("Other players as their own characters in the level")),
-            Text("•  " + T("Game modes (hide & seek, free roam)")));
-        var card = Card(V(12,
-            Text(T("Multiplayer over Steam"), "h2"),
-            Text(T("Invite friends over Steam, everyone controls their own character. That is the next big step; there is nothing to do here yet.")),
-            ticks,
+        Control List(params string[] items) => V(4, items.Select(i => (Control?)Text("•  " + T(i))).ToArray());
+        var how = Card(V(12,
+            Text(T("Play together"), "h2"),
+            Text(T("Co-op is in the game itself: in the title menu choose Online, or press F4 (X on the controller). Host a game and invite friends over Steam, or play over your network (LAN) without Steam. Everyone controls their own character.")),
+            Text(T("Everyone needs the same game version and the same mods as the host.")),
+            Text(T("F9 opens the console: \"coop help\" lists every command, also for a game over an IP address.")),
             Text(T(LegalValve), "legal")), 24);
-        card.MaxWidth = 820;
-        card.HorizontalAlignment = HorizontalAlignment.Left;
-        return Scroll(V(16, Text(T("Co-op"), "h1"), card));
+        var shared = Card(V(10,
+            Text(T("Shared by all players"), "h3"),
+            List("The other players as their own characters, with their name, costume and captures",
+                 "The enemies in the level",
+                 "Moons, purple and gold coins, broken blocks and checkpoint flags",
+                 "The Odyssey: its repairs, its level and the kingdoms it can fly to",
+                 "The host's save: your own save is backed up and comes back afterwards",
+                 "Everyone follows the host to another kingdom (the host can turn this off)")), 24);
+        var next = Card(V(10,
+            Text(T("Still to come"), "h3"),
+            List("A notice when a mod or the version differs, instead of a game out of sync",
+                 "The version and mods of public games in the list",
+                 "Game modes: hide & seek, tag, free roam")), 24);
+        var cards = V(16, how, shared, next);           // one column, all cards as wide as the widest
+        cards.MaxWidth = 820;
+        cards.HorizontalAlignment = HorizontalAlignment.Left;
+        return Scroll(V(16, Text(T("Co-op"), "h1"), cards));
     }
 
     // ------------------------------------------------------------------ LOGBOOK

@@ -33,10 +33,12 @@ typedef struct { uint8_t bits[NMOON / 8]; } MoonsMsg;
 typedef struct { char stage[64], id[128]; } BreakMsg;
 typedef struct { int32_t delta; } CoinsMsg;
 typedef struct { char stage[64], id[128]; } CheckMsg;
+#define MAX_WORLDS 64
+typedef struct { int32_t status, level, nworld; uint8_t unlocked[MAX_WORLDS]; } HomeMsg;
 #pragma pack(pop)
 int coop_save_synced(void);                 /* coop_save.c: this game plays the session's save */
 
-static struct { uint64_t world_id, got_shine_actor, set_got, change_ctor, change, coin_find, save_frame, pid_create, pid_string, is_alive, add_coin, cp_is_got, cp_set, cp_after; } F;
+static struct { uint64_t world_id, got_shine_actor, set_got, change_ctor, change, coin_find, save_frame, pid_create, pid_string, is_alive, add_coin, cp_is_got, cp_set, cp_after, unlock, is_unlock, world_num; } F;
 static CRITICAL_SECTION g_lock;
 static volatile LONG g_ready;
 
@@ -299,6 +301,67 @@ static void checkpoints_tick(Ctx *c, uint64_t holder, const char *my_stage) {
         if (!strcmp(g_kpend[k].stage, my_stage)) { cp_apply(c, holder, &g_kpend[k], my_stage); g_kpend[k--] = g_kpend[--g_nkpend]; }
 }
 
+/* ---- the Odyssey. Its state is GameProgressData (GameDataFile + HOME_DATA): a status that only goes up (1 activated,
+ * 2 launched, 3 found Bowser, 4 crashed, 5 repaired, 6 attacked by the boss, 7 repaired by the crashed boss: each of the
+ * game's setters takes the next step only), the Odyssey's level (moons given to it, up to 9) and which kingdoms are
+ * unlocked (a byte each; GameProgressData::unlockNextWorld(world id) unlocks one once, with the route it opens). Each
+ * game sends its state when it changes and every 5 s (COOP_MSG_HOME); the others take the higher status and level and
+ * unlock what they lack through unlockNextWorld, the game's own path. An Odyssey on screen shows a new status when its
+ * stage is made again. */
+static uint32_t HOME_DATA = 1704, HOME_STATUS = 52, HOME_LEVEL = 56;      /* read from the game's code (coop_world_install) */
+static HomeMsg g_home_in; static int g_home_fresh;                         /* network thread -> game thread */
+static HomeMsg g_home_seen; static int g_home_sent_frame = -1000;
+static int g_home_applying;
+static int home_state(Ctx *c, uint64_t file, HomeMsg *m) {
+    uint64_t pd = *(uint64_t *)(uintptr_t)(file + HOME_DATA);
+    if (!pd) return 0;
+    memset(m, 0, sizeof *m);
+    m->status = *(int32_t *)(uintptr_t)(pd + HOME_STATUS);
+    m->level = *(int32_t *)(uintptr_t)(pd + HOME_LEVEL);
+    uint64_t list = *(uint64_t *)(uintptr_t)(pd + 64);           /* the WorldList it was made with */
+    int n = list && F.world_num ? (int)(int32_t)gcall(c, F.world_num, list, 0, 0, 0) : 0;
+    m->nworld = n < 0 ? 0 : n > MAX_WORLDS ? MAX_WORLDS : n;
+    for (int i = 0; i < m->nworld; i++) m->unlocked[i] = (uint8_t)(gcall(c, F.is_unlock, pd, (uint64_t)(uint32_t)i, 0, 0) & 1);
+    return 1;
+}
+static void unlock_hook(Ctx *c, void (*original)(Ctx *c)) {          /* GameProgressData::unlockNextWorld(int world id) */
+    int id = (int)(int32_t)c->x[1];
+    original(c);
+    if (!g_home_applying && debug()) printf("coop: kingdom %d unlocked here\n", id);
+    g_home_sent_frame = -1000;                                     /* told with the next tick */
+}
+static void home_tick(Ctx *c, uint64_t file) {
+    uint64_t pd = *(uint64_t *)(uintptr_t)(file + HOME_DATA);
+    HomeMsg in, now; int fresh;
+    if (!pd || !home_state(c, file, &now)) return;
+    EnterCriticalSection(&g_lock); fresh = g_home_fresh; in = g_home_in; g_home_fresh = 0; LeaveCriticalSection(&g_lock);
+    if (fresh) {
+        if (in.status > now.status && in.status <= 7) {
+            printf("coop: the Odyssey's status %d -> %d (another player)\n", now.status, in.status);
+            *(int32_t *)(uintptr_t)(pd + HOME_STATUS) = in.status;
+        }
+        if (in.level > now.level && in.level <= 9) {
+            printf("coop: the Odyssey's level %d -> %d (another player)\n", now.level, in.level);
+            *(int32_t *)(uintptr_t)(pd + HOME_LEVEL) = in.level;
+        }
+        for (int i = 0; i < in.nworld && i < now.nworld; i++)
+            if (in.unlocked[i] && !now.unlocked[i]) {
+                g_home_applying = 1;
+                gcall(c, F.unlock, pd, (uint64_t)(uint32_t)i, 0, 0);
+                g_home_applying = 0;
+                printf("coop: kingdom %d unlocked by another player\n", i);
+            }
+        home_state(c, file, &now);
+        g_home_seen = now;                                         /* what came is no news to send back */
+    }
+    if (memcmp(&now, &g_home_seen, sizeof now) || g_frame - g_home_sent_frame >= 300) {
+        if (debug() && memcmp(&now, &g_home_seen, sizeof now))
+            printf("coop: the Odyssey here: status %d, level %d, told the others\n", now.status, now.level);
+        g_home_seen = now; g_home_sent_frame = g_frame;
+        coop_send(0, COOP_MSG_HOME, &now, sizeof now, 1);
+    }
+}
+
 /* StageScene::init (coop_enemy.c's hook): a new stage, its moon actors come with it */
 void coop_world_scene_begin(void) { g_nshine = 0; g_ncoin = 0; g_nbrk = 0; g_ncp = 0; g_stage_made = 0; }
 static void shine_init_hook(Ctx *c, void (*original)(Ctx *c)) {   /* Shine::init(const ActorInitInfo&) */
@@ -379,10 +442,12 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
     if (file != g_have_file) {                                     /* a save (re)loaded: what it has is no news */
         for (int i = 0; i < NMOON; i++) g_have[i] = (uint8_t)got(file, i);
         g_have_file = file; g_coins_seen = -1;
+        if (F.unlock) home_state(c, file, &g_home_seen);
     }
     if (F.is_alive) breaks_tick(c, my_stage ? my_stage : "");      /* objects: live, whatever save is played */
     if (!coop_save_synced()) {                                     /* a client still on its own save: nothing taken or told */
-        EnterCriticalSection(&g_lock); g_nin = 0; g_ncin = 0; g_coin_in = 0; g_coin_in_n = 0; g_nkin = 0; LeaveCriticalSection(&g_lock);
+        EnterCriticalSection(&g_lock); g_nin = 0; g_ncin = 0; g_coin_in = 0; g_coin_in_n = 0; g_nkin = 0; g_home_fresh = 0; LeaveCriticalSection(&g_lock);
+        if (F.unlock) home_state(c, file, &g_home_seen);
         for (int i = 0; i < NMOON; i++) g_have[i] = (uint8_t)got(file, i);
         g_coins_seen = -1;
         if (follow) follow_host(c, holder, my_world, my_stage ? my_stage : "");
@@ -392,6 +457,7 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
     if (F.coin_find) apply_coins(c, file, my_world, follow, my_stage ? my_stage : "");
     if (F.add_coin) coins_tick(c, file);
     if (F.cp_set) checkpoints_tick(c, holder, my_stage ? my_stage : "");
+    if (F.unlock) home_tick(c, file);
     if (g_frame % 30 == 0) send_moons(file, my_world);
     if (g_frame % 300 == 7) {                                      /* all moons every 5 s: one lost or got while loading comes too */
         MoonsMsg m; memset(&m, 0, sizeof m);
@@ -432,6 +498,27 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
                 break;
             }
             if (!g_ncp) printf("coop: test checkpoint: no flag in this stage\n");
+        }
+        static int home_at = -1, home_done;                  /* SMO_WORLD_HOME_AT=<stage frame>: the Odyssey one level up here */
+        if (home_at < 0) { const char *e = getenv("SMO_WORLD_HOME_AT"); home_at = e ? atoi(e) : 0; }
+        if (home_at > 0 && !home_done && frames2 >= home_at && F.unlock) {
+            home_done = 1;
+            uint64_t pd = *(uint64_t *)(uintptr_t)(file + HOME_DATA);
+            if (pd) {
+                int32_t *lv = (int32_t *)(uintptr_t)(pd + HOME_LEVEL);
+                printf("coop: test Odyssey level %d -> %d here\n", *lv, *lv < 9 ? *lv + 1 : 9);
+                if (*lv < 9) (*lv)++;
+            }
+        }
+        static int unl_at = -1, unl_id, unl_done;            /* SMO_WORLD_UNLOCK_AT=<stage frame>:<world id>: unlock that kingdom here */
+        if (unl_at < 0) { const char *e = getenv("SMO_WORLD_UNLOCK_AT"); unl_at = 0; if (e && strchr(e, ':')) { unl_at = atoi(e); unl_id = atoi(strchr(e, ':') + 1); } }
+        if (unl_at > 0 && !unl_done && frames2 >= unl_at && F.unlock) {
+            unl_done = 1;
+            uint64_t pd = *(uint64_t *)(uintptr_t)(file + HOME_DATA);
+            if (pd) {
+                printf("coop: test unlock of kingdom %d here (unlocked before: %d)\n", unl_id, (int)(gcall(c, F.is_unlock, pd, (uint64_t)(uint32_t)unl_id, 0, 0) & 1));
+                gcall(c, F.unlock, pd, (uint64_t)(uint32_t)unl_id, 0, 0);
+            }
         }
         static int coins_at = -1, coins_n, coins_done;      /* SMO_WORLD_COINS_AT=<stage frame>:<n>: this game gets (or pays) n coins */
         if (coins_at < 0) { const char *e = getenv("SMO_WORLD_COINS_AT"); coins_at = 0; if (e && strchr(e, ':')) { coins_at = atoi(e); coins_n = atoi(strchr(e, ':') + 1); } }
@@ -482,6 +569,11 @@ void coop_world_message(uint64_t from, int type, const uint8_t *data, uint32_t s
     } else if (type == COOP_MSG_CHECKPOINT && size >= sizeof(CheckMsg)) {
         EnterCriticalSection(&g_lock);
         if (g_nkin < 32) { memcpy(&g_kin[g_nkin], data, sizeof(CheckMsg)); g_kin[g_nkin].stage[63] = 0; g_kin[g_nkin].id[127] = 0; g_nkin++; }
+        LeaveCriticalSection(&g_lock);
+    } else if (type == COOP_MSG_HOME && size >= sizeof(HomeMsg)) {
+        EnterCriticalSection(&g_lock);
+        memcpy(&g_home_in, data, sizeof(HomeMsg)); g_home_fresh = 1;
+        if (g_home_in.nworld < 0 || g_home_in.nworld > MAX_WORLDS) g_home_in.nworld = 0;
         LeaveCriticalSection(&g_lock);
     } else if (type == COOP_MSG_WORLD && size >= sizeof(WorldMsg)) {
         EnterCriticalSection(&g_lock);
@@ -548,5 +640,24 @@ void coop_world_install(void) {
         && !modapi_hook_name("_ZN16GameDataFunction15setCheckpointIdE20GameDataHolderWriterPKN2al11PlacementIdE", cp_set_hook))
         printf("coop: checkpoint flags are shared\n");
     else { F.cp_set = 0; printf("coop: checkpoint flags are not shared in this game version (a game function was not found)\n"); }
+    {   /* the Odyssey: the places of its data, read from the game's own accessors (ldr w/x with an unsigned offset) */
+        uint64_t f_act = modapi_symbol("_ZN16GameDataFunction14isActivateHomeE22GameDataHolderAccessor");
+        uint64_t p_act = modapi_symbol("_ZNK16GameProgressData14isActivateHomeEv");
+        uint64_t p_lvl = modapi_symbol("_ZNK16GameProgressData12getHomeLevelEv");
+        F.unlock = modapi_symbol("_ZN16GameProgressData15unlockNextWorldEi");
+        F.is_unlock = modapi_symbol("_ZNK16GameProgressData13isUnlockWorldEi");
+        F.world_num = modapi_symbol("_ZNK9WorldList11getWorldNumEv");
+        int ok = f_act && p_act && p_lvl && F.unlock && F.is_unlock && F.world_num;
+        if (ok) {
+            uint32_t a = ((const uint32_t *)(uintptr_t)f_act)[1];          /* ldr x0, [x8, #data] */
+            uint32_t b = *(const uint32_t *)(uintptr_t)p_act;               /* ldr w8, [x0, #status] */
+            uint32_t d = *(const uint32_t *)(uintptr_t)p_lvl;               /* ldr w0, [x0, #level] */
+            ok = (a & 0xffc003ffu) == 0xf9400100u && (b & 0xffc003ffu) == 0xb9400008u && (d & 0xffc003ffu) == 0xb9400000u;
+            if (ok) { HOME_DATA = ((a >> 10) & 0xfff) * 8; HOME_STATUS = ((b >> 10) & 0xfff) * 4; HOME_LEVEL = ((d >> 10) & 0xfff) * 4; }
+        }
+        if (ok && !modapi_hook_name("_ZN16GameProgressData15unlockNextWorldEi", unlock_hook))
+            printf("coop: the Odyssey is shared\n");
+        else { F.unlock = 0; printf("coop: the Odyssey is not shared in this game version (its data is not as expected)\n"); }
+    }
     g_ready = 1;
 }

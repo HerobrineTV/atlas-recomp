@@ -82,9 +82,12 @@ static const char *const k_de[][2] = {
     {"You cannot join: another Atlas Recomp version", "Beitritt nicht möglich: andere Atlas-Recomp-Version"},
     {"* cannot join: another version", "* kann nicht beitreten: andere Version"}, {"* cannot join: other mods", "* kann nicht beitreten: andere Mods"},
     {"someone with another Atlas Recomp version could not join", "Jemand mit einer anderen Atlas-Recomp-Version konnte nicht beitreten"},
+    {"the host has an older version", "Der Host hat eine ältere Version"}, {"the host has another version", "Der Host hat eine andere Version"},
+    {"another Atlas Recomp version (the host has *)", "Andere Atlas-Recomp-Version (der Host hat *)"},
     {"This game is another version", "Dieses Spiel hat eine andere Version"},
     {"the host has * with Atlas Recomp *, you have * with Atlas Recomp *", "Der Host hat * mit Atlas Recomp *, du hast * mit Atlas Recomp *"},
     {"you have * with Atlas Recomp *, they have * with Atlas Recomp *", "Du hast * mit Atlas Recomp *, der andere hat * mit Atlas Recomp *"},
+    {"both have the same version, but not the same build of it", "Beide haben dieselbe Version, aber nicht denselben Build davon"},
     {"The host has * with Atlas Recomp *, you have * with *", "Der Host hat * mit Atlas Recomp *, du hast * mit *"},
     /* the joining box (coop_save.c coop_join_screen) */
     {"JOINING", "BEITRITT"}, {"JOINING *", "BEITRITT: *"}, {"Joining *'s game", "Trete dem Spiel von * bei"},

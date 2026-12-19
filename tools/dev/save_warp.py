@@ -17,7 +17,9 @@ stage as reached the same way, without starting at them (a test that goes on to 
 at the ship whatever the checkpoint is: --visited marks the world as visited before (GameProgressData.IsFirstTimeWorld).
 --scenario sets the world's scenario (WorldInfo[world].ScenarioNo), which picks the objects a kingdom's stages place.
 --home-status sets the Odyssey's status (GameProgressData.HomeStatus: 1 activated, 2 launched, ... 7), --home-level its
-level (HomeLevel): a co-op test of the Odyssey starts with one that is out.
+level (HomeLevel): a co-op test of the Odyssey starts with one that is out. The game keeps the Odyssey of a kingdom that
+is not unlocked away: --unlocked sets how many are (GameProgressData.UnlockWorldNum; Cascade, the second, needs 2).
+--start names the start point itself (the Odyssey's object id starts at the ship).
 Strings that are not in the file's string table are inserted in sorted order (the indices of the strings after them
 move up, every offset behind the table moves by the table's growth).
 """
@@ -177,7 +179,7 @@ def warp(d, stage, world, scenario=None, checkpoint=None, visited=False, start='
         if typ != 0xC0 or world >= len(items):
             raise SystemExit('GameProgressData.IsFirstTimeWorld has no entry for world %d' % world)
         set_value(out, items[world][0], items[world][1], 0xD0, 0, 'IsFirstTimeWorld[%d]' % world)
-    for key, value in home:                             # the Odyssey: (b'HomeStatus' / b'HomeLevel', value)
+    for key, value in home:                             # GameProgressData: (b'HomeStatus' / b'HomeLevel' / b'UnlockWorldNum', value)
         pos, typ = dict_entry(out, root, keys, b'GameProgressData')
         pos, typ = dict_entry(out, struct.unpack_from('<I', out, pos)[0], keys, key)
         set_value(out, pos, typ, 0xD1, value, 'GameProgressData.' + key.decode())
@@ -215,6 +217,8 @@ def main():
     ap.add_argument('--file', help='game file to change (default: the only FileN.bin)')
     ap.add_argument('--home-status', type=int, help="the Odyssey's status (GameProgressData.HomeStatus, 0..7)")
     ap.add_argument('--home-level', type=int, help="the Odyssey's level (GameProgressData.HomeLevel, 0..9)")
+    ap.add_argument('--start', default='', help='start point to continue at (PlayerStartIdForSave), e.g. the object id of the ShineTowerRocket: at the ship')
+    ap.add_argument('--unlocked', type=int, help='how many kingdoms are unlocked (GameProgressData.UnlockWorldNum)')
     a = ap.parse_args()
     if os.path.exists(a.out):
         sys.exit('%s exists: give a new folder' % a.out)
@@ -226,8 +230,8 @@ def main():
     crc, ver, unk, size = struct.unpack_from('<IIII', raw, 0)
     if zlib.crc32(raw[4:]) & 0xffffffff != crc:
         sys.exit('%s: the CRC-32 in the header does not match: not a game file of the kind this tool knows' % name)
-    start = restart_of(a.stage, a.checkpoint) if a.checkpoint else ''
-    home = [(k, v) for k, v in ((b'HomeStatus', a.home_status), (b'HomeLevel', a.home_level)) if v is not None]
+    start = a.start or (restart_of(a.stage, a.checkpoint) if a.checkpoint else '')
+    home = [(k, v) for k, v in ((b'HomeStatus', a.home_status), (b'HomeLevel', a.home_level), (b'UnlockWorldNum', a.unlocked)) if v is not None]
     data, nslots = warp(raw[16:16 + size], a.stage, world, a.scenario, a.checkpoint, a.visited, start, a.reached, home)
     body = struct.pack('<III', ver, unk, len(data)) + data
     if len(body) + 4 > len(raw):

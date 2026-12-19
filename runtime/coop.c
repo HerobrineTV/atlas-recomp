@@ -243,6 +243,7 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
             note("someone with another Atlas Recomp version could not join");
         } else if (h.type == COOP_MSG_REJECT && g_state == ST_JOINING && (!g_host || from == g_host)) {
             char t[160]; snprintf(t, sizeof t, "%.*s", (int)(h.size < 150 ? h.size : 150), (const char *)(d + sizeof h));
+            if (h.proto < STEAM_NET_PROTOCOL) snprintf(t, sizeof t, "the host has an older version");   /* 0.9.1 and before name only the protocol */
             session_end(NULL);
             note2("You cannot join: another Atlas Recomp version", t[0] ? t : "the host has another version");
         }
@@ -266,6 +267,10 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
                            *ca = has_more && more.app[0] ? more.app : "an older one";
                 snprintf(vwhy, sizeof vwhy, "the host has %s with Atlas Recomp %s, you have %s with Atlas Recomp %s", GAME_VERSION, ha, cg, ca);
                 snprintf(vhost, sizeof vhost, "you have %s with Atlas Recomp %s, they have %s with Atlas Recomp %s", GAME_VERSION, ha, cg, ca);
+                if (has_more && !strcmp(more.game, GAME_VERSION) && !strcmp(more.app, atlas_version())) {   /* the same names, another build of them */
+                    snprintf(vwhy, sizeof vwhy, "both have the same version, but not the same build of it");
+                    snprintf(vhost, sizeof vhost, "%s", vwhy);
+                }
             } else if (has_more) {                            /* the same game, other mods: the game would not stay in step */
                 mods_diff(more.mods, g_mods, "the host", mwhy, sizeof mwhy);
                 mods_diff(g_mods, more.mods, "they", mhost, sizeof mhost);

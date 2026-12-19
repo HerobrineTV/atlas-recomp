@@ -253,6 +253,7 @@ static void game_from_lobby(int kind, uint64_t lobby) {                       /*
         const char *gv = S.get_lobby_data(S.mm, lobby, "smorc_game"), *av = S.get_lobby_data(S.mm, lobby, "smorc_app"), *mv = S.get_lobby_data(S.mm, lobby, "smorc_mods");
         snprintf(g->game, sizeof g->game, "%s", gv ? gv : ""); snprintf(g->app, sizeof g->app, "%s", av ? av : "");
         snprintf(g->mods, sizeof g->mods, "%s", mv ? mv : "");
+        if (strcmp(g->app, coop_app_version())) g->other = 1;                 /* the host refuses another Atlas Recomp too (coop.c) */
         g->seen = GetTickCount();
     }
     LeaveCriticalSection(&g_lock);
@@ -643,7 +644,7 @@ void net_browse_poll(void) {
         if (!v2 && memcmp(b.magic, "SMOCLAN1", 8)) continue;
         if (!v2) memset(b.game, 0, sizeof b.game + sizeof b.app + sizeof b.mods);
         b.version[63] = 0; b.host[47] = 0; b.game[15] = b.app[15] = 0; b.mods[sizeof b.mods - 1] = 0;
-        int other = strcmp(b.version, g_version_key) != 0;
+        int other = strcmp(b.version, g_version_key) != 0 || strcmp(b.app, coop_app_version()) != 0;   /* what the host refuses (coop.c) */
         char addr[48]; snprintf(addr, sizeof addr, "%s:%u", inet_ntoa(from.sin_addr), (unsigned)b.port);
         if (from.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
             int dup = 0;                                   /* the loopback copy of a beacon also heard by broadcast */

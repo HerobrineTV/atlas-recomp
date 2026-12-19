@@ -1740,6 +1740,18 @@ static void resolve_sampler(int s, VStage *v, int i) {
             if (n < 3) printf("nvn_vk: (detail of the next line) frame %lld, program #%d, texture format 0x%x, %d x %d x %d, %d levels, draws so far with a dummy for a view-kind mismatch: %lld\n", (long long)nvn_front_frame_next(), R.prog[s] ? R.prog[s]->serial : -1, t->b.format, t->b.width, t->b.height, t->b.depth, nvn_front_tex_levels(t), (long long)R.dummy_kind);
             if (n++ < 20) printf("nvn_vk: texture unit %u of the %s stage: the shader declares view kind %d, the texture is kind %d (target %d, %d samples): a dummy is bound\n", u, s ? "fragment" : "vertex", dim, have, e.target, vt->samples); }
         if (r & 2) g_dtex[g_ndtex].smp = sampler_get(&sp);
+        else {
+            /* The handle names a sampler the pool does not hold (number 0, one of NVN's reserved ones; the post effects do
+             * that). The console's GPU reads that slot as zeros: level 0 only. With the default sampler (every level) the
+             * bloom's step from level 0 to level 1 of one texture read its own result of the frame before, and that loop
+             * could grow until the picture was white or yellow. Found and solved first in the smo-1.3.0-interpolation
+             * fork (commit 0ce6f4d). SMO_VK_SMP_ZERO=0: the default sampler as before. */
+            static int zero = -1; static LONG64 n;
+            if (zero < 0) zero = !(getenv("SMO_VK_SMP_ZERO") && !atoi(getenv("SMO_VK_SMP_ZERO")));
+            if (zero) { static const SamplerParams z; g_dtex[g_ndtex].smp = sampler_get(&z); }
+            if (n++ < 3) printf("nvn_vk: frame %lld: a texture handle names sampler %llu, which the pool does not hold: %s\n", (long long)nvn_front_frame_next(),
+                                (unsigned long long)((handle >> 20) & 0xfff), zero ? "level 0 only" : "the default sampler");
+        }
     }
     g_ndtex++;
 }
@@ -3734,13 +3746,14 @@ static void dbg_draw(uint32_t index) { dbg_prepare(); dbg_blit(R.cmd, index); }
 /* PC port, multiplayer: the other players' names above their heads. coop_player.c says where, debug_menu.c draws the
  * letters (white, with a dark rim) into a picture with alpha; here they are drawn into the swapchain image with blending,
  * nothing around them. Needs smo_glslang.dll (the two small stages below) and push descriptors. */
-int coop_name_tags(char (*names)[32], float *xy, int max);
+int coop_name_tags(char (*names)[64], float *xy, int max);
+int coop_mode_line(char *out, size_t cap);                     /* coop_mode.c: the running round */
 int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int win_h, int *w, int *h, int px);
 const char *title_version_line(void);                          /* debug_menu.c: the recomp's version on the title screen */
 #define NTAG 8
-#define TAG_MAXW 640
+#define TAG_MAXW 1024
 #define TAG_MAXH 128
-typedef struct { VkImage img; VMem mem; VkImageView view; VkBuffer buf; VMem bmem; char name[32]; int w, h, H, ok, px; } TagPic;
+typedef struct { VkImage img; VMem mem; VkImageView view; VkBuffer buf; VMem bmem; char name[64]; int w, h, H, ok, px; } TagPic;
 static TagPic g_tag[NTAG];
 static const char k_tag_vs[] =
     "#version 450\n"
@@ -3857,11 +3870,12 @@ static VkImageView tag_swap_view_locked(uint32_t index) {
     return g_tp.swv[index];
 }
 static void tags_draw(uint32_t index) {
-    char nm[NTAG][32]; float xy[NTAG * 2];
-    int n = coop_name_tags(nm, xy, NTAG - 1), W = (int)V.extent.width, H = (int)V.extent.height, any = 0, vi = -1;
+    char nm[NTAG][64]; float xy[NTAG * 2];
+    int n = coop_name_tags(nm, xy, NTAG - 1), W = (int)V.extent.width, H = (int)V.extent.height, any = 0, vi = -1, round = -1;
     if (n < 0) n = 0;
     const char *ver = title_version_line();             /* the title screen: the recomp's version, bottom right, the same letters smaller */
-    if (ver) { vi = n++; snprintf(nm[vi], 32, "%s", ver); }
+    if (ver) { vi = n++; snprintf(nm[vi], 64, "%s", ver); }
+    else if (n < NTAG && coop_mode_line(nm[n], 64)) { round = n++; xy[round * 2] = 0.5f; xy[round * 2 + 1] = 0.985f; }   /* the round: bottom centre */
     if (n <= 0 || !tag_pipeline()) return;
     VkImageView sv = tag_swap_view(index);
     if (!sv) return;
@@ -3884,9 +3898,9 @@ static void tags_draw(uint32_t index) {
             t->buf = vbuf_new((uint64_t)TAG_MAXW * TAG_MAXH * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &t->bmem);
             t->name[0] = 0; t->ok = -1;
         }
-        int px = i == vi ? 20 : 30;
+        int px = i == vi ? 20 : i == round ? 44 : 30;
         if (strcmp(t->name, nm[i]) || t->H != H || t->px != px) {      /* a new name or window size: a new picture */
-            memcpy(t->name, nm[i], 32); t->H = H; t->px = px;
+            memcpy(t->name, nm[i], 64); t->H = H; t->px = px;
             int fresh = t->ok < 0;
             memset(t->bmem.map, 0, (size_t)TAG_MAXW * TAG_MAXH * 4);
             t->ok = tag_render(nm[i], (unsigned char *)t->bmem.map, TAG_MAXW, TAG_MAXH, H, &t->w, &t->h, px);

@@ -51,10 +51,11 @@ static volatile LONG g_host_loaded;                         /* client: the host'
  * and the file this game played when it joined (-1: none, the title screen) */
 static volatile LONG g_on_host_save, g_own_file = -1;
 static ULONGLONG g_kick_told, g_unblock_at;                 /* leaving the host's world: the countdown began; saves allowed again then */
+static int own_saves(void) { return coop_settings()->mode == COOP_MODE_FREEROAM; }   /* free roam: everyone plays their own save */
 /* coop_world.c: this game plays the session's save (the host; a client once it loaded the host's save and plays the
  * host's file): only then are its moons, coins, ... the session's, and only then does it take the others' */
 int coop_save_synced(void) {
-    int r = !coop_active() ? 0 : coop_is_host() ? 1 : (g_host_loaded && g_my_file >= 0 && g_my_file == g_slot);
+    int r = !coop_active() || own_saves() ? 0 : coop_is_host() ? 1 : (g_host_loaded && g_my_file >= 0 && g_my_file == g_slot);
     static int was = -1;
     if (r != was && coop_active()) {                        /* the log says when (and why not) this game shares the progress */
         was = r;
@@ -138,7 +139,7 @@ static uint64_t g_write, g_done_save, g_enable_save;
 int coop_save_request(void) {                               /* 1 = a save is coming (wait with coop_save_fresh) */
     if (!g_holder || !g_write || GetTickCount64() - g_title_at < 1500) return 0;   /* the title: no file played (and the game's
                                                                * own isEnableSave decides in coop_save_drive) */
-    if (coop_active() && !coop_is_host()) return 0;          /* a client: the save on disk is the host's copy */
+    if (coop_active() && !coop_is_host() && !own_saves()) return 0;   /* a client: the save on disk is the host's copy */
     if (g_save_req) return 1;
     g_save_base = fs_save_commits(); g_save_req_at = GetTickCount64(); InterlockedExchange(&g_save_done, 0);
     InterlockedExchange(&g_save_req, 1);
@@ -341,6 +342,7 @@ void coop_save_peer_failed(uint64_t who) {
 
 /* ---- the session's events (coop.c, the network thread) */
 void coop_save_event(int ev, uint64_t who) {
+    if (own_saves() && ev != COOP_EV_ENDED) return;         /* free roam: no save is sent, none is backed up */
     EnterCriticalSection(&g_cs);
     if (ev == COOP_EV_PLAYER_NEW && g_nsend < COOP_MAX_PLAYERS) g_send_to[g_nsend++] = who;
     if (ev == COOP_EV_ENDED) join_phase(0);
@@ -471,7 +473,7 @@ static void on_save(uint64_t from, int type, const uint8_t *d, uint32_t n) {
 }
 /* debug_menu.c: an achievement pop-up of this game; the host shares it */
 void coop_save_popup(const char *title, const char *text) {
-    if (!coop_active() || !coop_is_host()) return;
+    if (!coop_active() || !coop_is_host() || own_saves()) return;
     char t[512]; int n = snprintf(t, sizeof t, "%s\t%s", title, text ? text : "");
     if (n > 0) coop_send(0, SAVE_POPUP, t, (uint32_t)(n < (int)sizeof t ? n : (int)sizeof t - 1) + 1, 1);
 }
@@ -649,7 +651,7 @@ static void playing_file_hook(Ctx *c, void (*original)(Ctx *c)) {   /* GameDataH
     InterlockedExchange(&g_my_file, id);
     if (coop_is_host() && id != g_slot) {
         g_slot = id;
-        if (coop_active()) coop_send(0, SAVE_SLOT, &id, 4, 1);
+        if (coop_active() && !own_saves()) coop_send(0, SAVE_SLOT, &id, 4, 1);
     }
 }
 
@@ -670,7 +672,7 @@ void coop_save_file_poll(Ctx *c) {
     if (id != g_my_file) InterlockedExchange(&g_my_file, id);
     if (coop_is_host() && id != g_slot) {
         g_slot = id;
-        if (coop_active()) coop_send(0, SAVE_SLOT, &id, 4, 1);
+        if (coop_active() && !own_saves()) coop_send(0, SAVE_SLOT, &id, 4, 1);
     }
 }
 

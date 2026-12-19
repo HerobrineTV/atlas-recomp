@@ -1097,6 +1097,17 @@ void dbg_toast(const char *heading, const char *title, const char *text) {
     unlock();
     InterlockedExchange(&g_dirty, 1);
 }
+/* coop_mode.c: the same, but it takes the place of earlier ones with its heading (a round's news are old after a moment) */
+void dbg_toast_now(const char *heading, const char *title, const char *text) {
+    char hb[160]; const char *h = ui_tr(heading, hb, sizeof hb);
+    lock();
+    int k = 0, first = g_npop && !strcmp(g_pop[0].h, h);
+    for (int i = 0; i < g_npop; i++) if (strcmp(g_pop[i].h, h)) { if (k != i) g_pop[k] = g_pop[i]; k++; }
+    g_npop = k;
+    if (first) g_pop_until = 0;                            /* popup_poll shows the first of the list, five seconds from now */
+    unlock();
+    dbg_toast(heading, title, text);
+}
 /* smo_online.c: the line in the corner while the title screen is shown; NULL or "" hides it */
 void dbg_hint(const char *text) {
     char tb[160]; if (text) text = ui_tr(text, tb, sizeof tb);

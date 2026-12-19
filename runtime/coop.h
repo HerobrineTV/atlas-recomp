@@ -8,10 +8,11 @@
  *               protocol versions apart, keep-alive, and the console commands (`coop ...`).
  * Later stages plug in through the message type ranges below (save transfer, player state, world sync, mode events).
  *
- * The game mode is part of the session from the start: the first one is the co-op playthrough; hide and seek and
- * others use the same players, roles and settings and add their own messages in COOP_MSG_MODE_FIRST.. */
+ * The game mode is part of the session: the co-op playthrough, hide and seek, prop hunt, tag and free roam use the
+ * same players, roles and settings; the rounds add their own messages in COOP_MSG_MODE_FIRST.. (coop_mode.c). */
 #ifndef COOP_H
 #define COOP_H
+#include <stddef.h>
 #include <stdint.h>
 
 #define COOP_MAX_PLAYERS 8
@@ -43,15 +44,17 @@ enum {
     COOP_MSG_COINS,                  /*   a change of the coin count (got, paid, lost): the same for all (coop_world.c), reliable */
     COOP_MSG_CHECKPOINT,             /*   a checkpoint flag a player reached: got for all (coop_world.c), reliable */
     COOP_MSG_HOME,                   /*   the Odyssey: status, level, unlocked kingdoms (coop_world.c), reliable */
-    COOP_MSG_MODE_FIRST   = 0x400,   /* game-mode events (hide and seek: roles, tagged, round timer, ...) */
+    COOP_MSG_WARP,                   /*   host: everyone to this kingdom now (coop_world.c), reliable */
+    COOP_MSG_MODE_FIRST   = 0x400,   /* the rounds of hide and seek and tag (coop_mode.c): phase and time, what happened */
 };
 
 /* ---- game modes */
 enum {
     COOP_MODE_COOP = 0,          /* the story together: one save, everyone in the same world */
-    COOP_MODE_HIDE_AND_SEEK,     /* prepared: seekers find hiders; found hiders become seekers */
-    COOP_MODE_TAG,               /* prepared: one is "it" and passes it on by touch */
-    COOP_MODE_FREEROAM,          /* prepared: everyone anywhere, no shared progress */
+    COOP_MODE_HIDE_AND_SEEK,     /* seekers find hiders; found hiders become seekers */
+    COOP_MODE_TAG,               /* one is "it" and passes it on by touch */
+    COOP_MODE_FREEROAM,          /* everyone on their own save, anywhere, no shared progress */
+    COOP_MODE_PROP_HUNT,         /* hide and seek, the hiders as objects of the kingdom; Cappy finds them */
     COOP_MODE_COUNT
 };
 const char *coop_mode_name(int mode);
@@ -69,9 +72,11 @@ typedef struct {
     uint8_t  max_players;
     uint8_t  pvp;                /* players can bump / capture each other (modes) */
     uint16_t hns_hide_seconds;   /* hide and seek: time to hide */
-    uint16_t hns_round_seconds;  /* hide and seek: round length (0 = until everyone is found) */
+    uint16_t hns_round_seconds;  /* hide and seek, tag: round length (0 = no limit) */
     uint8_t  hns_seekers;        /* hide and seek: seekers at the start */
-    uint8_t  reserved[23];
+    uint8_t  hns_found;          /* a found hider: 0 seeks too, 1 watches the ones still hidden */
+    uint8_t  hns_count_up;       /* 0: the time runs down, then the hiders win; 1: it runs up until the last one is found, who wins */
+    uint8_t  reserved[21];
 } CoopSettings;
 
 typedef struct {
@@ -107,6 +112,51 @@ uint64_t coop_save_holder(void);            /* the game's GameDataHolder (0 befo
 /* coop_player.c (stage 3): the other players' Marios in your stage */
 void coop_player_install(void);              /* boot: hooks the player's code */
 void coop_player_forget(uint64_t who);       /* someone left (0: the session ended) */
+
+/* where a player is, as last heard (the own one too); 0 = never heard */
+typedef struct { char stage[40]; float pos[3]; int captured; uint32_t age;      /* age: ms */
+                 int kinds, room, made; } CoopWhere;   /* prop hunt: objects in their stage, for how many others, which stage (a counter) */
+int  coop_player_where(uint64_t id, CoopWhere *out);
+int  coop_player_playing(uint32_t ms);       /* the own player moved in a stage within the last ms (not paused, not loading) */
+void coop_player_idle(void);                 /* network thread: a paused player stays where they are for the others */
+
+/* ---- the rounds of hide and seek and tag (coop_mode.c) */
+enum { COOP_ROUND_NONE = 0, COOP_ROUND_HIDE, COOP_ROUND_RUN, COOP_ROUND_RESULT };
+void coop_mode_install(void);
+void coop_mode_tick(void);                   /* network thread */
+int  coop_mode_rounds(int mode);             /* the mode is played in rounds */
+int  coop_mode_hides(int mode);              /* some hide, the others seek */
+int  coop_mode_disguised(void);              /* this player is an object now (prop hunt) */
+int  coop_mode_watches(void);                /* this player was found and watches the others */
+void coop_mode_press(uint64_t pressed);      /* nnhid.c: buttons just pressed (bit 0 A, 2 X, 3 Y) */
+void coop_mode_hit(uint64_t who);            /* this player's Cappy hit the object who hides as */
+int  coop_round_phase(void);
+void coop_round_start(void);                 /* host */
+void coop_round_stop(void);
+int  coop_role_of(uint64_t id);
+int  coop_mode_line(char *out, size_t cap);  /* the line at the bottom of the picture */
+int  coop_mode_tag(int role);                /* a name tag: 0 none, 1 the name, 2 marked as "it" */
+int  coop_mode_unseen(void);                 /* this player does not see the others now */
+int  coop_mode_hold(void);                   /* this player stands still now */
+void coop_set_roles(const CoopPlayer *p, int n);          /* host: the roles of these players, told to everyone (coop.c) */
+int  coop_follow(void);                      /* everyone follows the host to another kingdom (always in rounds, never in free roam) */
+/* host: 0 = not possible now (free roam has other saves than the other modes: only while alone) */
+int  coop_change_settings(const CoopSettings *s);
+/* coop_prop.c: objects to hide as, watching */
+int  coop_prop_kinds(void);
+int  coop_prop_room(void);
+int  coop_prop_stage(void);
+void coop_prop_again(void);                  /* another object */
+int  coop_watching(void);                    /* attached to one of the hidden players now */
+int  coop_watch_name(char *out, size_t cap);
+void coop_watch_next(void);
+/* coop_world.c: everyone to a kingdom (host, any thread) */
+#define COOP_WORLDS 17
+void coop_warp_all(int world);
+int  coop_warp_waiting(void);                /* this game still has to go */
+const char *coop_world_name(int world);      /* "Cap Kingdom" ... */
+int  coop_world_open(int world);             /* unlocked in the save played */
+int  coop_world_here(void);                  /* where this player is, -1 unknown */
 
 /* ---- the transports (coop_net.c), used by coop.c only */
 enum { NET_NONE = 0, NET_STEAM, NET_UDP };

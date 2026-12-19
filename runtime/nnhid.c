@@ -474,6 +474,7 @@ static void anchor_tick(void) {                           /* once per poll */
     }
 }
 
+static volatile ULONGLONG g_press_until;                     /* B pressed for the player until then: the pause menu closes */
 static void record_or_replay(uint64_t *buttons, int *lx, int *ly) {
     if (g_play_count < 0) {
         const char *play = getenv("SMO_PLAY"), *rec = getenv("SMO_REC");
@@ -924,6 +925,7 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
         wired = !g_x[slot].wireless;
     }
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
+    if (g_press_until > GetTickCount64() && (GetTickCount64() / 120 & 1)) buttons |= 1ull << BTN_B;   /* online_resume */
     {   /* smo_online.c: X on the title screen or in the pause menu opens the online menu (a pad, the keyboard, a test) */
         static uint64_t xwas[8];
         int online_title_shown(void); void online_menu_request(void);
@@ -934,6 +936,11 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
         void modapi_frame_tick(void); int modapi_input(int player, uint64_t *buttons, int *lx, int *ly, int *rx, int *ry);
         if (id == 0) modapi_frame_tick();
         modapi_input((int)id, &buttons, &lx, &ly, &rx, &ry);
+    }
+    {   static uint64_t was[8]; void coop_mode_press(uint64_t pressed);   /* coop_mode.c: another object, the next one to watch */
+        if (id < 8) { if (buttons & ~was[id]) coop_mode_press(buttons & ~was[id]); was[id] = buttons; } }
+    {   int coop_mode_hold(void);                             /* coop_mode.c: a seeker stands still while the others hide */
+        if (coop_mode_hold()) { buttons &= 1ull << BTN_PLUS | 1ull << BTN_MINUS; lx = ly = 0; }
     }
     if (lx < -STICK_MAX / 2) buttons |= 1ull << BTN_SL_LEFT;
     if (lx > STICK_MAX / 2) buttons |= 1ull << BTN_SL_RIGHT;
@@ -993,6 +1000,7 @@ static uint64_t menu_buttons(int keyboard) {
     }
     return all;
 }
+void hid_press_back(void) { g_press_until = GetTickCount64() + 300; }
 void hid_menu_closed(void) { for (int i = 0; i < 8; i++) { g_menu_mask[i] = g_menu_last[i]; g_menu_stick[i] = g_menu_last_stick[i]; } }
 /* the keyboard's own keys of the menu, pressed since the last call: 0 = Escape (back), 1 = Enter (choose); only while
  * this process has the foreground window (as keyboard_ours, checked here every call: the game does not poll meanwhile) */

@@ -526,6 +526,8 @@ static void clip_hook(Ctx *c, void (*original)(Ctx *c)) {
 static void scene_init_hook(Ctx *c, void (*original)(Ctx *c)) {
     g_live = 0; g_nbuild = 0; g_build_hash = 2166136261u;
     coop_world_scene_begin();
+    coop_player_stage_gone();
+    coop_prop_scene_begin();
     original(c);
 }
 /* al::HitSensorKeeper::addSensor(actor, name, type, radius, max, offset, mtx, follow): an actor with an enemy sensor

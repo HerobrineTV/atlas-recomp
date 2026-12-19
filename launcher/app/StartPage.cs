@@ -172,8 +172,12 @@ public partial class MainWindow
                  "The host's save: your own save is backed up and comes back afterwards",
                  "Everyone follows the host to another kingdom (the host can turn this off)")), 24);
         var next = Card(V(10,
-            Text(T("Still to come"), "h3"),
-            List("Game modes: hide & seek, tag, free roam")), 24);
+            Text(T("Game modes"), "h3"),
+            List("Hide & seek: seekers find the others by touching them",
+                 "Prop hunt: hide as an object of the kingdom, Cappy finds you",
+                 "Tag: whoever is \"it\" when the time is up loses",
+                 "Free roam: everyone on their own save, anywhere",
+                 "The host changes the mode and its settings in the game: pause menu, then X. The Kingdoms tab there takes everyone to another kingdom")), 24);
         var cards = V(16, how, shared, next);           // one column, all cards as wide as the widest
         cards.MaxWidth = 820;
         cards.HorizontalAlignment = HorizontalAlignment.Left;

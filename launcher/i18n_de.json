@@ -492,7 +492,11 @@
  "Moons, purple and gold coins, broken blocks and checkpoint flags": "Monde, lila und goldene Münzen, zerstörte Blöcke und Checkpoint-Flaggen",
  "The host's save: your own save is backed up and comes back afterwards": "Der Spielstand des Hosts: dein eigener wird gesichert und kommt danach zurück",
  "Everyone follows the host to another kingdom (the host can turn this off)": "Alle folgen dem Host ins nächste Königreich (der Host kann das abschalten)",
- "Still to come": "Kommt noch",
- "Game modes: hide & seek, tag, free roam": "Spielmodi: Verstecken, Fangen, Freies Spiel",
+ "Game modes": "Spielmodi",
+ "Hide & seek: seekers find the others by touching them": "Verstecken: Sucher finden die anderen, indem sie sie berühren",
+ "Prop hunt: hide as an object of the kingdom, Cappy finds you": "Prop Hunt: als Objekt des Landes verstecken, Cappy findet dich",
+ "Tag: whoever is \"it\" when the time is up loses": "Fangen: Wer am Ende der Zeit Fänger ist, verliert",
+ "Free roam: everyone on their own save, anywhere": "Freies Spiel: jeder mit eigenem Spielstand, überall",
+ "The host changes the mode and its settings in the game: pause menu, then X. The Kingdoms tab there takes everyone to another kingdom": "Der Host ändert Modus und Einstellungen im Spiel: Pausemenü, dann X. Der Reiter Länder dort bringt alle in ein anderes Land",
  "The Odyssey: its repairs, its level and the kingdoms it can fly to": "Die Odyssey: ihre Reparaturen, ihre Ausbaustufe und die Königreiche, die sie anfliegen kann"
 }

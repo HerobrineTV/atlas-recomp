@@ -222,7 +222,7 @@ static int lobby_member(uint64_t who) {
 /* ---- the server browser's list */
 static CoopGame g_games[64];
 static int g_ngames;
-static const char *const g_mode_keys[] = {"coop", "hideandseek", "tag", "freeroam"};
+static const char *const g_mode_keys[] = {"coop", "hideandseek", "tag", "freeroam", "prophunt"};
 static CoopGame *game_slot(int kind, uint64_t lobby, const char *addr) {      /* under g_lock */
     for (int i = 0; i < g_ngames; i++)
         if ((lobby && g_games[i].lobby == lobby) || (addr && addr[0] && !strcmp(g_games[i].addr, addr))) {
@@ -245,7 +245,7 @@ static void game_from_lobby(int kind, uint64_t lobby) {                       /*
                    *pw = S.get_lobby_data(S.mm, lobby, "smorc_pw"), *n = S.get_lobby_data(S.mm, lobby, "smorc_n");
         snprintf(g->host, sizeof g->host, "%s", h && h[0] ? h : "?");
         g->mode = 0;
-        for (int i = 0; i < 4; i++) if (m && !strcmp(m, g_mode_keys[i])) g->mode = i;
+        for (int i = 0; i < COOP_MODE_COUNT; i++) if (m && !strcmp(m, g_mode_keys[i])) g->mode = i;
         g->pw = pw && pw[0] == '1';
         g->players = n && n[0] ? atoi(n) : S.num_members(S.mm, lobby);
         g->max = S.member_limit ? S.member_limit(S.mm, lobby) : COOP_MAX_PLAYERS;

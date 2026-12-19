@@ -4316,6 +4316,10 @@ static void spool_register_job(void *arg) {           /* see tpool_register_job 
 }
 static int texfin_sync(void);
 static void spool_register(Ctx *c) {                   /* (pool, id, sampler) or (pool, id, samplerBuilder): same contents */
+    {   /* a texture handle has 12 bits for the sampler: from 4096 on the number wraps around (resolve_sampler) */
+        static int n; SamplerPool *q = hobj(A0, K_SPOOL);
+        if ((uint32_t)A1 >= 4096 && n++ < 3) printf("nvn: sampler %u registered in a pool of %d: a texture handle names it as %u\n", (uint32_t)A1, q ? q->count : -1, (uint32_t)A1 & 0xfff);
+    }
     if (texfin_sync()) gl_barrier();
     SamplerPool *sp = hobj(A0, K_SPOOL);
     if (!sp || (uint32_t)A1 >= (uint32_t)sp->count || !A2) return;

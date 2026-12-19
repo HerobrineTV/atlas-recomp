@@ -9,10 +9,11 @@
  *            friends-only lobbies too), public lobbies, LAN games. A game with a password asks for it (the text dialog of
  *            nnapplet.c kbd_ask). The list is filled by coop_net.c and refreshed every two seconds while open.
  *   host     lobby type (friends only / public / private: invite only / LAN without Steam), password, players, game
- *            mode (the co-op playthrough; hide and seek, tag and free roam are listed as coming), follow the host to
- *            other kingdoms; "Open the game" opens it and closes the menu: the host then chooses the save file in the
+ *            mode (the co-op playthrough, hide and seek, tag, free roam) with its own options (time to hide, length of a
+ *            round, seekers), in co-op whether everyone follows the host to other kingdoms; "Open the game" opens it and closes the menu: the host then chooses the save file in the
  *            game's own title menu as always (the save that gets loaded is the session's: stage 2).
- *   session  while hosting or joined: the players, Steam invite (host), the follow setting (host), leave / end.
+ *   session  while hosting or joined, three tabs (L / R): the players and their roles, Steam invite, leave / end; the game
+ *            mode with its options, start / stop a round (host); the kingdoms: everyone goes to the chosen one (host).
  * The session's news (joined, left, refused, ...) come as pop-ups in the corner (dbg_toast) while the game runs. */
 #include <math.h>
 #include <stdio.h>
@@ -22,6 +23,7 @@
 #include "runtime.h"
 #include "smo_ui.h"
 #include "coop.h"
+#include "smo_lang.h"
 
 long long nvn_front_frame_next(void);
 int nvn_menu_job(UiMenuJob *m);
@@ -77,17 +79,23 @@ static int assets(void) {
 /* ---------------------------------------------------------------- the rows */
 enum { PG_GAMES, PG_HOST, PG_SESSION };
 enum { R_ACTION, R_HEAD, R_GAME, R_OPTION, R_INFO };
-enum { ACT_HOST = 1, ACT_REFRESH, ACT_OPEN, ACT_BACK, ACT_INVITE, ACT_LEAVE, ACT_CLOSE, OPT_LOBBY, OPT_PASSWORD, OPT_PLAYERS, OPT_MODE, OPT_FOLLOW };
+enum { ACT_HOST = 1, ACT_REFRESH, ACT_OPEN, ACT_BACK, ACT_INVITE, ACT_LEAVE, ACT_CLOSE, OPT_LOBBY, OPT_PASSWORD, OPT_PLAYERS, OPT_MODE, OPT_FOLLOW,
+       ACT_START, ACT_STOP, OPT_HIDE, OPT_ROUND, OPT_SEEKERS, OPT_TIMER, OPT_FOUND, ACT_WARP = 100 /* + the kingdom */ };
+enum { TAB_PLAYERS, TAB_MODE, TAB_WORLDS, TABS };
 typedef struct { int kind, id, game, dim; char text[96], value[64]; } Row;
 static struct {
     int page, sel, top, open;
     Row rows[96]; int n;
     CoopGame games[48]; int ngames;
-    int lobby, players, mode, follow;                     /* the host page's choices */
+    int lobby, players;                                   /* the host page's choices */
+    CoopSettings set;                                     /*   the mode and its options */
+    int tab, sure; DWORD sure_at;                         /* the session page's; sure: a kingdom not reached yet, chosen once */
     char password[32];
     char sig[4096];                                       /* what was drawn last: redrawn when it changes */
-} O = {PG_GAMES, 0, 0, 0, {{0}}, 0, {{0}}, 0, COOP_LOBBY_FRIENDS, 4, COOP_MODE_COOP, 1, "", ""};
+} O = {.page = PG_GAMES, .lobby = COOP_LOBBY_FRIENDS, .players = 4, .sure = -1,
+     .set = {.mode = COOP_MODE_COOP, .follow_host_world = 1, .hns_hide_seconds = 60, .hns_round_seconds = 600, .hns_seekers = 1}};
 static volatile LONG g_request;
+static ULONGLONG g_resume;                                 /* the pause menu is closed until then (a round starts) */
 
 static Row *add(int kind, int id, const char *text) {
     if (O.n >= 96) return &O.rows[95];
@@ -100,7 +108,47 @@ static Row *add(int kind, int id, const char *text) {
 static const char *const k_lobby[] = {"Friends only", "Public", "Private (invite only)", "LAN (no Steam)"};
 static const char *const k_section[] = {"Invitations", "Friends' games", "Public games", "LAN games"};
 
-static void build(void) {
+static const char *tr(const char *en) {                   /* in the game's language; a few of them live at a time */
+    static char b[8][160]; static int k; k = (k + 1) & 7;
+    return ui_tr(en, b[k], sizeof b[k]);
+}
+/* the options of a mode played in rounds: the host page's own choices, or the running game's */
+static const int k_hide[] = {15, 30, 45, 60, 90, 120, 180, 300}, k_round[] = {120, 180, 300, 600, 900, 1200, 1800, 0};
+static void mode_rows(const CoopSettings *s) {
+    int mode = s->mode, hide = s->hns_hide_seconds, round = s->hns_round_seconds, hides = coop_mode_hides(mode);
+    if (mode == COOP_MODE_COOP) snprintf(add(R_OPTION, OPT_FOLLOW, "Follow the host")->value, 64, "%s", s->follow_host_world ? "on" : "off");
+    if (!coop_mode_rounds(mode)) return;
+    if (hides) {
+        if (hide < 60 || hide % 60) snprintf(add(R_OPTION, OPT_HIDE, "Time to hide")->value, 64, "%d s", hide);
+        else snprintf(add(R_OPTION, OPT_HIDE, "Time to hide")->value, 64, "%d min", hide / 60);
+    }
+    if (hides) snprintf(add(R_OPTION, OPT_TIMER, "Timer")->value, 64, "%s", s->hns_count_up ? "counts up" : "counts down");
+    Row *r = hides && s->hns_count_up ? NULL : add(R_OPTION, OPT_ROUND, "Length of a round");
+    if (!r) {} else if (!round) snprintf(r->value, 64, "no limit"); else if (round % 60) snprintf(r->value, 64, "%d s", round); else snprintf(r->value, 64, "%d min", round / 60);
+    if (!hides) return;
+    snprintf(add(R_OPTION, OPT_FOUND, "Found players")->value, 64, "%s", s->hns_found ? "watch" : "seek too");
+    snprintf(add(R_OPTION, OPT_SEEKERS, "Seekers at the start")->value, 64, "%d", s->hns_seekers);
+}
+static int step(const int *list, int n, int now, int dir) {   /* the next value of a list */
+    int at = 0; for (int i = 0; i < n; i++) if (list[i] == now) at = i;
+    return list[(at + n + dir) % n];
+}
+static const char *role_name(int role) {
+    static const char *const k[] = {"", "hider", "seeker", "it", "watching"};
+    return role >= 0 && role < 5 ? k[role] : "";
+}
+
+static void build_rows(void);
+static void build(void) {                                 /* the rows, in the game's language (names stay as they are) */
+    build_rows();
+    for (int i = 0; i < O.n; i++) {
+        Row *r = &O.rows[i]; char b[160]; const char *t;
+        if (r->kind == R_GAME || r->game == -2) continue;
+        if ((t = ui_tr(r->text, b, sizeof b)) != r->text) snprintf(r->text, sizeof r->text, "%s", t);
+        if ((t = ui_tr(r->value, b, sizeof b)) != r->value) snprintf(r->value, sizeof r->value, "%s", t);
+    }
+}
+static void build_rows(void) {
     O.n = 0;
     int st = coop_state();
     if (st != 0 && O.page != PG_SESSION) O.page = PG_SESSION;
@@ -124,28 +172,46 @@ static void build(void) {
         snprintf(add(R_OPTION, OPT_PASSWORD, "Password")->value, 64, "%s", O.password[0] ? "set" : "none");
         snprintf(add(R_OPTION, OPT_PLAYERS, "Players")->value, 64, "up to %d", O.players);
         Row *m = add(R_OPTION, OPT_MODE, "Game mode");
-        snprintf(m->value, 64, "%s%s", coop_mode_name(O.mode), coop_mode_available(O.mode) ? "" : " (coming)");
-        snprintf(add(R_OPTION, OPT_FOLLOW, "Follow the host")->value, 64, "%s", O.follow ? "on" : "off");
+        snprintf(m->value, 64, "%s", coop_mode_name(O.set.mode));
+        mode_rows(&O.set);
         add(R_ACTION, ACT_OPEN, "Open the game");
         add(R_ACTION, ACT_BACK, "Back");
     } else {
         const CoopSettings *s = coop_settings();
         CoopPlayer pl[COOP_MAX_PLAYERS];
-        int np = coop_players(pl, COOP_MAX_PLAYERS);
+        int np = coop_players(pl, COOP_MAX_PLAYERS), round = coop_round_phase(), running = round == COOP_ROUND_HIDE || round == COOP_ROUND_RUN;
+        if (O.tab == TAB_WORLDS && st == 2) {
+            for (int i = 0; i < COOP_WORLDS; i++) {
+                Row *r = add(R_ACTION, ACT_WARP + i, coop_world_name(i));
+                r->dim = !coop_world_open(i);
+                if (i == coop_world_here()) snprintf(r->value, sizeof r->value, "here");
+            }
+            goto done;
+        }
+        if (O.tab == TAB_MODE && (st == 2 || st == 4)) {
+            if (st == 2 && coop_mode_rounds(s->mode)) add(R_ACTION, running ? ACT_STOP : ACT_START, running ? "End the round" : "Start a round");
+            snprintf(add(R_OPTION, OPT_MODE, "Game mode")->value, 64, "%s", coop_mode_name(s->mode));
+            mode_rows(s);
+            if (st != 2 || running) for (int i = 0; i < O.n; i++) if (O.rows[i].kind == R_OPTION) O.rows[i].kind = R_INFO;   /* only shown */
+            add(R_ACTION, ACT_CLOSE, "Close");
+            goto done;
+        }
         add(R_HEAD, 0, st == 1 ? "Opening the game ..." : st == 3 ? "Joining ..." : st == 2 ? "Your online game" : "Online game");
         for (int i = 0; i < np; i++) {
             Row *r = add(R_INFO, 0, pl[i].name);
             int you = pl[i].id == net_self();
-            if (i == 0) snprintf(r->value, sizeof r->value, "%s", you ? "host, you" : "host");
-            else if (you) snprintf(r->value, sizeof r->value, "you");
-            else snprintf(r->value, sizeof r->value, "%u ms", pl[i].ping_ms);
+            const char *role = round ? role_name(pl[i].role) : "";
+            r->game = -2;                                  /* a name: not translated */
+            if (i && !you) snprintf(r->value, sizeof r->value, "%u ms", pl[i].ping_ms);
+            else snprintf(r->value, sizeof r->value, "%s", tr(i ? "you" : you ? "host, you" : "host"));
+            if (role[0]) { size_t k = strlen(r->value); snprintf(r->value + k, sizeof r->value - k, ", %s", tr(role)); }
         }
         if (st == 2 && net_kind() == NET_STEAM) add(R_ACTION, ACT_INVITE, "Invite friends (Steam)");
-        if (st == 2) snprintf(add(R_OPTION, OPT_FOLLOW, "Follow the host")->value, 64, "%s", s->follow_host_world ? "on" : "off");
-        else if (st == 4) snprintf(add(R_INFO, 0, "Follow the host")->value, 64, "%s", s->follow_host_world ? "on" : "off");
+        if (st == 2 && coop_mode_rounds(s->mode)) add(R_ACTION, running ? ACT_STOP : ACT_START, running ? "End the round" : "Start a round");
         add(R_ACTION, ACT_LEAVE, st == 2 ? "End the online game" : "Leave the online game");
         add(R_ACTION, ACT_CLOSE, "Close");
     }
+done:
     if (O.sel >= O.n) O.sel = O.n - 1;
     if (O.sel < 0) O.sel = 0;
     for (int k = 0; k < O.n && (O.rows[O.sel].kind == R_HEAD || O.rows[O.sel].kind == R_INFO); k++) O.sel = (O.sel + 1) % O.n;
@@ -199,6 +265,7 @@ static void keep_visible(void) {
     if (O.top > O.n - VIS) O.top = O.n - VIS > 0 ? O.n - VIS : 0;
     if (O.top < 0) O.top = 0;
 }
+static int tabs(void) { int st = coop_state(); return st == 2 ? TABS : st == 4 ? TAB_WORLDS : 1; }   /* kingdoms: the host's */
 static void draw(void) {
     UiImage *d = &A.frame;
     if (d->w != A.bg.w || d->h != A.bg.h || !d->px) { ui_image_free(d); d->w = A.bg.w; d->h = A.bg.h; d->ch = 4; d->px = malloc((size_t)d->w * d->h * 4); }
@@ -206,7 +273,19 @@ static void draw(void) {
     memcpy(d->px, A.bg.px, (size_t)d->w * d->h * 4);
     UiXf scr = ui_xf_screen(d->w, d->h);
     const char *head = O.page == PG_HOST ? "Host an online game" : O.page == PG_SESSION ? "Online game" : "Online games";
-    say(d, scr, head, -600.0f, 285.0f, 0.85f, 0xffffffff, 1, 0);
+    say(d, scr, tr(head), -600.0f, 285.0f, 0.85f, 0xffffffff, 1, 0);
+    if (O.page == PG_SESSION && tabs() > 1) {              /* L  Players  Game mode  Kingdoms  R */
+        static const char *const k_tab[TABS] = {"Players", "Game mode", "Kingdoms"};
+        float x = -600.0f;
+        say(d, scr, "L", x, 218.0f, A.row_scale * 0.8f, 0xf6b93bff, 1, 0); x += 34.0f;
+        for (int i = 0; i < tabs(); i++) {
+            const char *t = tr(k_tab[i]); float w = width(t, A.row_scale);
+            if (i == O.tab) ui_menu_window(d, scr, x - 4.0f, 218.0f - 22.0f, x + w + 28.0f, 218.0f + 22.0f, &A.corner, 6.0f, 0xffffffff);
+            say(d, scr, t, x + 12.0f, 218.0f, A.row_scale, i == O.tab ? 0x4d4241ff : 0xffffffff, i != O.tab, 0);
+            x += w + 44.0f;
+        }
+        say(d, scr, "R", x, 218.0f, A.row_scale * 0.8f, 0xf6b93bff, 1, 0);
+    }
     /* the list, turned as the pause menu's */
     UiXf lx = ui_xf_mul(scr, ui_xf_mul(ui_xf_move(LIST_X, LIST_Y), ui_xf_rotate(3.0f)));
     for (int r = 0; r < VIS && O.top + r < O.n; r++) {
@@ -222,17 +301,19 @@ static void draw(void) {
             ui_menu_window(d, lx, ITEM_X, cy - 25.0f, ITEM_X + 560.0f, cy + 25.0f, &A.corner, 6.0f, 0xffffffff);
             float cw = (float)A.cursor.w * 0.7f, ch = (float)A.cursor.h * 0.7f, ccx = ITEM_X + 37.0f, ccy = cy - 2.0f;
             ui_draw(d, lx, ccx - cw * 0.5f, ccy - ch * 0.5f, ccx + cw * 0.5f, ccy + ch * 0.5f, &A.cursor, 0, 0, (float)A.cursor.w, (float)A.cursor.h, 0xffffffff);
-            say(d, lx, line, tx, cy, A.sel_scale * 0.92f, w->dim ? 0x8d8281ff : 0x4d4241ff, 0, 0);
-            if (w->kind == R_GAME) say(d, lx, w->value, ITEM_X + 540.0f, cy, A.row_scale, 0x4d4241ff, 0, 1);
+            float sc = A.sel_scale * 0.92f, room = ITEM_X + 560.0f - tx - (w->kind == R_OPTION ? 34.0f : w->kind == R_GAME ? 70.0f : 12.0f), lw = width(line, sc);
+            if (lw > room) sc *= room / lw;                /* a long line stays on its bar */
+            say(d, lx, line, tx, cy, sc, w->dim ? 0x8d8281ff : 0x4d4241ff, 0, 0);
+            if (w->kind == R_GAME || (w->kind == R_ACTION && w->value[0])) say(d, lx, w->value, ITEM_X + 540.0f, cy, A.row_scale, 0x4d4241ff, 0, 1);
             if (w->kind == R_OPTION) {                     /* left / right change it */
                 char pre[160]; snprintf(pre, sizeof pre, "%s:  ", w->text);
-                float sc = A.sel_scale * 0.92f, x0 = tx + width(pre, sc), x1 = tx + width(line, sc);
+                float x0 = tx + width(pre, sc), x1 = tx + width(line, sc);
                 arrow(d, lx, x0 + 14.0f, cy, 1);
                 arrow(d, lx, x1 + 20.0f, cy, 0);
             }
         } else {
             say(d, lx, line, tx, cy, A.row_scale, w->kind == R_INFO || w->dim ? 0xc8c8c8ff : 0xffffffff, 1, 0);
-            if ((w->kind == R_GAME || w->kind == R_INFO) && w->value[0]) say(d, lx, w->value, ITEM_X + 540.0f, cy, A.row_scale * 0.9f, 0xc8c8c8ff, 1, 1);
+            if (w->kind != R_OPTION && w->value[0]) say(d, lx, w->value, ITEM_X + 540.0f, cy, A.row_scale * 0.9f, 0xc8c8c8ff, 1, 1);
         }
     }
     /* the details of the chosen row */
@@ -241,7 +322,7 @@ static void draw(void) {
     if (c && c->kind == R_GAME) {
         const CoopGame *g = &O.games[c->game];
         snprintf(l1, sizeof l1, "%s", g->host);
-        snprintf(l2, sizeof l2, "%s, %d/%d%s", coop_mode_name(g->mode), g->players, g->max ? g->max : COOP_MAX_PLAYERS, g->pw ? ", password" : "");
+        snprintf(l2, sizeof l2, "%s, %d/%d%s", tr(coop_mode_name(g->mode)), g->players, g->max ? g->max : COOP_MAX_PLAYERS, g->pw ? tr(", password") : "");
         snprintf(l3, sizeof l3, "%s", g->kind == GAME_INVITE ? "invited you" : g->kind == GAME_FRIEND ? "a friend's game" : g->kind == GAME_LAN ? g->addr : "public");
         if (g->other) snprintf(l4, sizeof l4, "Other version: %s, Atlas %s", g->game[0] ? g->game : "?", g->app[0] ? g->app : "older");
         else snprintf(l4, sizeof l4, "Version %s, Atlas %s", g->game[0] ? g->game : coop_game_version(), g->app[0] ? g->app : "?");
@@ -251,27 +332,47 @@ static void draw(void) {
     } else if (c && c->id == ACT_HOST) { snprintf(l1, sizeof l1, "Your own game"); snprintf(l2, sizeof l2, "Friends join you, and"); snprintf(l3, sizeof l3, "you choose the save file"); snprintf(l4, sizeof l4, "in the title menu after"); }
     else if (c && c->id == OPT_FOLLOW) { snprintf(l1, sizeof l1, "Follow the host"); snprintf(l2, sizeof l2, "on: everyone travels with"); snprintf(l3, sizeof l3, "the host. off: moons are shared"); snprintf(l4, sizeof l4, "only within a kingdom"); }
     else if (c && c->id == OPT_LOBBY) { snprintf(l1, sizeof l1, "Who can join"); snprintf(l2, sizeof l2, "Friends only: your Steam friends"); snprintf(l3, sizeof l3, "Private: only who you invite"); snprintf(l4, sizeof l4, "LAN: this network, no Steam"); }
-    else if (c && c->id == OPT_MODE) { snprintf(l1, sizeof l1, "Game mode"); snprintf(l2, sizeof l2, "Co-op: the story together"); snprintf(l3, sizeof l3, "Hide and seek, tag, free roam:"); snprintf(l4, sizeof l4, "coming"); }
+    else if (c && c->id == OPT_MODE) { snprintf(l1, sizeof l1, "Game mode");
+        int m = O.page == PG_SESSION ? coop_settings()->mode : O.set.mode;
+        static const char *const k[COOP_MODE_COUNT][4] = {
+            {"Co-op playthrough", "The story together on the", "host's save: moons, coins", "and enemies are shared"},
+            {"Hide and seek", "Some seek, the others hide.", "Whoever is touched seeks too.", "Captured enemies are a disguise"},
+            {"Tag", "One player is it. Whoever", "they touch is it next. Who is", "it at the end loses"},
+            {"Free roam", "Everyone on their own save,", "in any kingdom. You see each", "other, progress stays your own"},
+            {"Prop hunt", "Hide as an object of the", "kingdom. The seekers throw", "Cappy to find you"}};
+        snprintf(l1, sizeof l1, "%s", k[m][0]); snprintf(l2, sizeof l2, "%s", k[m][1]); snprintf(l3, sizeof l3, "%s", k[m][2]); snprintf(l4, sizeof l4, "%s", k[m][3]); }
+    else if (c && c->id == ACT_START) { snprintf(l1, sizeof l1, "Start a round"); snprintf(l2, sizeof l2, "Roles are dealt out, the time"); snprintf(l3, sizeof l3, "runs at once. At least two"); snprintf(l4, sizeof l4, "players must be in the game"); }
+    else if (c && c->id == OPT_HIDE) { snprintf(l1, sizeof l1, "Time to hide"); snprintf(l2, sizeof l2, "Meanwhile the seekers stand"); snprintf(l3, sizeof l3, "still and do not see the others"); }
+    else if (c && c->id >= ACT_WARP) {
+        snprintf(l1, sizeof l1, "%s", coop_world_name(c->id - ACT_WARP));
+        if (coop_world_open(c->id - ACT_WARP)) { snprintf(l2, sizeof l2, "All players go there"); }
+        else {
+            snprintf(l2, sizeof l2, "Not reached in this save yet:"); snprintf(l3, sizeof l3, "going there can mix up the story.");
+            snprintf(l4, sizeof l4, "%s", O.sure == c->id - ACT_WARP ? "Press A again to go" : "Press A twice to go"); } }
+    else if (c && c->id == OPT_TIMER) { snprintf(l1, sizeof l1, "Timer"); snprintf(l2, sizeof l2, "down: hidden until the end wins"); snprintf(l3, sizeof l3, "up: until all are found, who hid"); snprintf(l4, sizeof l4, "the longest wins"); }
+    else if (c && c->id == OPT_FOUND) { snprintf(l1, sizeof l1, "Found players"); snprintf(l2, sizeof l2, "seek too: they join the seekers"); snprintf(l3, sizeof l3, "watch: they follow the ones"); snprintf(l4, sizeof l4, "still hidden"); }
+    else if (c && c->id == OPT_ROUND) { snprintf(l1, sizeof l1, "Length of a round"); snprintf(l2, sizeof l2, "When the time is up, the round"); snprintf(l3, sizeof l3, "is decided"); }
+    else if (c && c->id == OPT_SEEKERS) { snprintf(l1, sizeof l1, "Seekers at the start"); snprintf(l2, sizeof l2, "Drawn by lot, each player"); snprintf(l3, sizeof l3, "gets a turn"); }
     if (l1[0]) {
         ui_menu_window(d, scr, 150.0f + 3.0f, -150.0f - 5.0f, 610.0f + 3.0f, 150.0f - 3.0f, &A.corner_sh, 12.0f, 0x00000050);
         ui_menu_window(d, scr, 150.0f, -150.0f, 610.0f, 150.0f, &A.corner, 6.0f, 0xffffffffu);
-        say(d, scr, l1, 180.0f, 105.0f, A.sel_scale, 0x4d4241ff, 0, 0);
+        say(d, scr, tr(l1), 180.0f, 105.0f, A.sel_scale, 0x4d4241ff, 0, 0);
         float ly = l5[0] ? 55.0f : 45.0f, step = l5[0] ? 40.0f : 45.0f;
-        say(d, scr, l2, 180.0f, ly, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
-        say(d, scr, l3, 180.0f, ly - step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
-        say(d, scr, l4, 180.0f, ly - 2 * step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
-        if (l5[0]) say(d, scr, l5, 180.0f, ly - 3 * step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
+        say(d, scr, tr(l2), 180.0f, ly, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
+        say(d, scr, tr(l3), 180.0f, ly - step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
+        say(d, scr, tr(l4), 180.0f, ly - 2 * step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
+        if (l5[0]) say(d, scr, tr(l5), 180.0f, ly - 3 * step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
     }
     /* the session's last news */
     uint32_t at = 0; const char *nt = coop_note(&at);
-    if (nt && nt[0] && GetTickCount() - at < 10000) say(d, scr, nt, -600.0f, -268.0f, A.row_scale * 0.8f, 0xf6b93bff, 1, 0);
+    if (nt && nt[0] && GetTickCount() - at < 10000) say(d, scr, tr(nt), -600.0f, -268.0f, A.row_scale * 0.8f, 0xf6b93bff, 1, 0);
     /* the footer, as the amiibo menu's */
     ui_draw(d, scr, -640.0f, -360.0f, 640.0f, -302.0f, NULL, 0, 0, 0, 0, 0xffffffff);
     ui_draw(d, scr, -640.0f, -306.0f, 640.0f, -302.0f, NULL, 0, 0, 0, 0, 0xbaa000ff);
     float fw = ui_text(NULL, scr, A.msg, A.dev, A.footer, -1, 0, 0, A.msg_scale, 0);
     ui_text(d, scr, A.msg, A.dev, A.footer, -1, 578.0f - fw, -339.0f, A.msg_scale, 0xbaa000ff);
     if (O.page == PG_GAMES) {
-        uint16_t xr[32]; u16("X  Refresh", xr, 32); ui_text(d, scr, A.msg, A.dev, xr, -1, -600.0f, -339.0f, A.msg_scale, 0xbaa000ff); }
+        uint16_t xr[32]; u16(tr("X  Refresh"), xr, 32); ui_text(d, scr, A.msg, A.dev, xr, -1, -600.0f, -339.0f, A.msg_scale, 0xbaa000ff); }
 }
 
 /* ---------------------------------------------------------------- acting */
@@ -279,16 +380,30 @@ static int ask_password(const wchar_t *header, char *out, int cap) {   /* a dial
     return kbd_ask(header, L"The password of the online game", 1, 31, out, cap);
 }
 static void change(const Row *r, int dir) {               /* left / right on an option; A steps forward */
-    switch (r->id) {
+    const int id = r->id;
+    switch (id) {
     case OPT_LOBBY: O.lobby = (O.lobby + 4 + dir) % 4; break;
     case OPT_PLAYERS: O.players += dir; if (O.players < 2) O.players = COOP_MAX_PLAYERS; if (O.players > COOP_MAX_PLAYERS) O.players = 2; break;
-    case OPT_MODE: O.mode = (O.mode + COOP_MODE_COUNT + dir) % COOP_MODE_COUNT; break;
-    case OPT_FOLLOW:
-        if (O.page == PG_SESSION) { char a[32]; snprintf(a, sizeof a, "follow %s", coop_settings()->follow_host_world ? "off" : "on"); coop_command(a); }
-        else O.follow = !O.follow;
-        break;
+    case OPT_MODE: case OPT_HIDE: case OPT_ROUND: case OPT_SEEKERS: case OPT_TIMER: case OPT_FOUND: case OPT_FOLLOW: {
+        const CoopSettings *s = coop_settings(); int live = O.page == PG_SESSION;
+        CoopSettings n = live ? *s : O.set;
+        if (r->id == OPT_HIDE) n.hns_hide_seconds = (uint16_t)step(k_hide, 8, n.hns_hide_seconds, dir);
+        else if (r->id == OPT_ROUND) n.hns_round_seconds = (uint16_t)step(k_round, 8, n.hns_round_seconds, dir);
+        else if (r->id == OPT_TIMER) n.hns_count_up = !n.hns_count_up;
+        else if (r->id == OPT_FOUND) n.hns_found = !n.hns_found;
+        else if (r->id == OPT_FOLLOW) n.follow_host_world = !n.follow_host_world;
+        else if (r->id == OPT_SEEKERS) { int most = (live ? s->max_players : O.players) - 1, seek = n.hns_seekers + dir; n.hns_seekers = (uint8_t)(seek < 1 ? most : seek > most ? 1 : seek); }
+        else {
+            static const int k[COOP_MODE_COUNT] = {COOP_MODE_COOP, COOP_MODE_HIDE_AND_SEEK, COOP_MODE_PROP_HUNT, COOP_MODE_TAG, COOP_MODE_FREEROAM};
+            int was = n.mode;
+            do n.mode = (uint8_t)step(k, COOP_MODE_COUNT, n.mode, dir); while (live && n.mode != was && !coop_change_settings(&n));   /* free roam only while alone */
+        }
+        if (live) coop_change_settings(&n); else O.set = n;
+        break; }
     case OPT_PASSWORD: { char p[32]; if (ask_password(L"Password for your online game (empty: none)", p, sizeof p)) snprintf(O.password, sizeof O.password, "%s", p); break; }
     }
+    build();                                               /* another mode has other rows: stay on this one */
+    for (int i = 0; i < O.n; i++) if (O.rows[i].kind == R_OPTION && O.rows[i].id == id) { O.sel = i; break; }
 }
 static int activate(const Row *r) {                       /* 1 = close the menu */
     if (r->kind == R_OPTION) { change(r, 1); return 0; }
@@ -307,19 +422,30 @@ static int activate(const Row *r) {                       /* 1 = close the menu 
         O.page = PG_SESSION; O.sel = 0;
         return 0;
     }
+    if (r->id >= ACT_WARP) {
+        int w = r->id - ACT_WARP;
+        if (!coop_world_open(w) && (O.sure != w || GetTickCount() - O.sure_at > 10000)) { O.sure = w; O.sure_at = GetTickCount(); return 0; }
+        O.sure = -1;
+        if (coop_round_phase() == COOP_ROUND_HIDE || coop_round_phase() == COOP_ROUND_RUN) coop_round_stop();
+        coop_warp_all(w);
+        return 1;                                          /* the pause menu closes by itself: online_frame */
+    }
     switch (r->id) {
     case ACT_HOST: O.page = PG_HOST; O.sel = 0; O.top = 0; return 0;
     case ACT_REFRESH: coop_browse_begin(); return 0;
     case ACT_BACK: O.page = PG_GAMES; O.sel = 0; O.top = 0; return 0;
     case ACT_OPEN:
-        if (!coop_mode_available(O.mode)) return 0;
-        if (coop_host_game(O.lobby, O.password, O.players, O.mode, O.follow)) {
+        if (O.set.hns_seekers > O.players - 1) O.set.hns_seekers = (uint8_t)(O.players - 1);
+        coop_change_settings(&O.set);
+        if (coop_host_game(O.lobby, O.password, O.players, O.set.mode, O.set.follow_host_world)) {
             dbg_toast("ONLINE", "Your online game is open", "Now choose your save file in the title menu");
             O.page = PG_SESSION;
             return 1;
         }
         return 0;
     case ACT_INVITE: coop_invite(); return 0;
+    case ACT_START: coop_round_start(); g_resume = GetTickCount64() + 2500; return 1;
+    case ACT_STOP: coop_round_stop(); return 1;
     case ACT_LEAVE: coop_leave(); O.page = PG_GAMES; O.sel = 0; O.top = 0; return 0;
     case ACT_CLOSE: return 1;
     }
@@ -342,10 +468,15 @@ int online_menu_wanted(void) {
 }
 
 static void signature(char *out, size_t cap) {
-    size_t k = (size_t)snprintf(out, cap, "%d %d %d|", O.page, O.sel, O.top);
+    size_t k = (size_t)snprintf(out, cap, "%d %d %d %d %d|", O.page, O.sel, O.top, O.tab, O.sure);
     for (int i = 0; i < O.n && k + 200 < cap; i++) k += (size_t)snprintf(out + k, cap - k, "%d%s%s|", O.rows[i].kind, O.rows[i].text, O.rows[i].value);
     uint32_t at = 0; const char *nt = coop_note(&at);
     snprintf(out + k, cap - k, "%u%s", GetTickCount() - at < 10000 ? at : 0, nt ? nt : "");
+}
+static void set_tab(int t) {
+    O.tab = t; O.sel = O.top = 0; O.sure = -1;
+    build();
+    if (t == TAB_WORLDS && coop_world_here() >= 0 && coop_world_here() < O.n) O.sel = coop_world_here();
 }
 static void move(int dir) {
     for (int k = 0; k < O.n; k++) {
@@ -369,7 +500,8 @@ void online_menu_run(void *pj) {
     ui_menu_blur(job.out, job.out_w, job.out_h, &A.bg);
     free(job.out);
     if (coop_state() == 0) coop_browse_begin();
-    O.page = coop_state() ? PG_SESSION : PG_GAMES; O.sel = 0; O.top = 0;
+    O.page = coop_state() ? PG_SESSION : PG_GAMES; O.sel = 0; O.top = 0; O.sure = -1;
+    if (O.tab >= tabs()) O.tab = 0;
     display_menu_hold(1);
     printf("online menu: open at frame %lld\n", nvn_front_frame_next());
     uint64_t prev = hid_menu_buttons();
@@ -381,7 +513,16 @@ void online_menu_run(void *pj) {
         if (display_closing()) break;
         if (tick++ % 120 == 0 && coop_state() == 0 && O.page == PG_GAMES && tick > 1) coop_browse_begin();   /* every two seconds */
         build();
-        uint64_t b = hid_menu_buttons(), press = b & ~prev;
+        uint64_t b = hid_menu_buttons();
+        static const char *keys; static int keys_read;     /* TEST AID: SMO_ONLINE_KEYS=<u d l r A B L R>, one every 20 pictures, in a running game */
+        if (!keys_read) { keys_read = 1; keys = getenv("SMO_ONLINE_KEYS"); }
+        if (keys && *keys && O.page == PG_SESSION && tick % 20 == 10) {
+            static const struct { char c; int bit; } k[] = {{'u', B_UP}, {'d', B_DOWN}, {'l', B_LEFT}, {'r', B_RIGHT}, {'A', B_A}, {'B', B_B}, {'L', B_L}, {'R', B_R}};
+            printf("online menu: key %c on \"%s\" %s\n", *keys, O.n ? O.rows[O.sel].text : "", O.n ? O.rows[O.sel].value : "");
+            for (int i = 0; i < 8; i++) if (k[i].c == *keys) b |= BIT(k[i].bit);
+            keys++;
+        }
+        uint64_t press = b & ~prev;
         prev = b;
         int dir = (b & (BIT(B_UP) | BIT(B_SL_UP))) ? -1 : (b & (BIT(B_DOWN) | BIT(B_SL_DOWN))) ? 1 : 0;
         if (dir && (press & (BIT(B_UP) | BIT(B_SL_UP) | BIT(B_DOWN) | BIT(B_SL_DOWN)))) { move(dir); held = repeat = 0; }
@@ -390,6 +531,7 @@ void online_menu_run(void *pj) {
         int lr = (press & (BIT(B_LEFT) | BIT(B_SL_LEFT))) ? -1 : (press & (BIT(B_RIGHT) | BIT(B_SL_RIGHT))) ? 1 : 0;
         if (lr && O.n && O.rows[O.sel].kind == R_OPTION && O.rows[O.sel].id != OPT_PASSWORD) change(&O.rows[O.sel], lr);
         if ((press & BIT(B_X)) && O.page == PG_GAMES) coop_browse_begin();
+        if ((press & (BIT(B_L) | BIT(B_R) | BIT(B_ZL) | BIT(B_ZR))) && O.page == PG_SESSION && tabs() > 1) set_tab((O.tab + tabs() + (press & (BIT(B_L) | BIT(B_ZL)) ? -1 : 1)) % tabs());
         if ((press & BIT(B_A)) || hid_menu_key(1)) { if (O.n && activate(&O.rows[O.sel])) break; prev = hid_menu_buttons(); }
         if ((press & BIT(B_B)) || hid_menu_key(0) || g_request) {
             InterlockedExchange(&g_request, 0);
@@ -401,10 +543,19 @@ void online_menu_run(void *pj) {
         signature(sig, sizeof sig);
         int changed = strcmp(sig, O.sig) != 0;
         if (changed) { draw(); snprintf(O.sig, sizeof O.sig, "%s", sig); }
+        if (shot_dir && tick == 150 && O.page == PG_SESSION) {   /* opened in a running game */
+            static int num; char nm[32];
+            for (int i = 0; i < O.n; i++) if (O.rows[i].id == ACT_START) O.sel = i;
+            snprintf(nm, sizeof nm, "running%d", num); keep_visible(); draw(); shot(shot_dir, nm);
+            for (int t = 1; t < tabs(); t++) { set_tab(t); keep_visible(); draw(); snprintf(nm, sizeof nm, "running%d_tab%d", num, t); shot(shot_dir, nm); }
+            O.tab = 0; num++;
+            break; }
         if (shot_dir && tick == 150) {                     /* TEST AID: the games page after the list had time to fill, then the host page */
             shot(shot_dir, "games");
             for (int i = 0; i < O.n; i++) if (O.rows[i].kind == R_GAME) { O.sel = i; keep_visible(); draw(); shot(shot_dir, "game"); break; }   /* a game's details */
             O.page = PG_HOST; O.sel = 0; O.top = 0; build(); keep_visible(); draw(); shot(shot_dir, "host");
+            for (int m = 1; m < COOP_MODE_COUNT; m++) { char nm[16]; O.set.mode = (uint8_t)m; O.set.hns_count_up = m == COOP_MODE_PROP_HUNT; O.sel = 3; build(); keep_visible(); draw(); snprintf(nm, sizeof nm, "mode%d", m); shot(shot_dir, nm); }
+            O.set.mode = COOP_MODE_COOP; O.set.hns_count_up = 0;
             O.page = PG_GAMES; O.sel = 0; O.top = 0; O.sig[0] = 0;
             if (!getenv("SMO_ONLINE_SHOT_JOIN")) break;     /* TEST AID: also join the first game listed, then the session page */
             build();
@@ -443,6 +594,8 @@ void online_frame(void) {
         InterlockedExchange(&g_title, title);
         if (shown != title_was) { title_was = shown; dbg_hint(shown ? (coop_state() ? "ONLINE GAME OPEN   F4 / X: online menu" : "ONLINE GAMES   F4 / X") : NULL); }
     }
+    {   void hid_press_back(void);                          /* nnhid.c: a round starts, everyone travels: the game must run */
+        if (paused() && (coop_warp_waiting() || g_resume > GetTickCount64())) hid_press_back(); }
     uint32_t at = 0; const char *nt = coop_note(&at);
     if (at != note_seen) { note_seen = at; if (nt && nt[0]) dbg_toast("ONLINE", nt, coop_note_detail()); }
 }

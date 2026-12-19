@@ -143,10 +143,10 @@ static void lobby_info(void) {                              /* host: what the br
     net_set_lobby_data("smorc_mods", g_mods_text);
 }
 
-static const char *const mode_names[COOP_MODE_COUNT] = {"coop", "hideandseek", "tag", "freeroam"};
-static const char *const mode_titles[COOP_MODE_COUNT] = {"co-op playthrough", "hide and seek", "tag", "free roam"};
+static const char *const mode_names[COOP_MODE_COUNT] = {"coop", "hideandseek", "tag", "freeroam", "prophunt"};
+static const char *const mode_titles[COOP_MODE_COUNT] = {"co-op playthrough", "hide and seek", "tag", "free roam", "prop hunt"};
 const char *coop_mode_name(int m) { return m >= 0 && m < COOP_MODE_COUNT ? mode_titles[m] : "?"; }
-int coop_mode_available(int m) { return m == COOP_MODE_COOP; }
+int coop_mode_available(int m) { return m >= 0 && m < COOP_MODE_COUNT; }
 
 static void defaults(void) {
     memset(&g_set, 0, sizeof g_set);
@@ -156,7 +156,15 @@ static void defaults(void) {
     g_set.hns_hide_seconds = 60;
     g_set.hns_round_seconds = 600;
     g_set.hns_seekers = 1;
+    const char *e = getenv("SMO_COOP_MODE");               /* tests: the mode of a game hosted by SMO_COOP, and its times */
+    for (int i = 0; e && i < COOP_MODE_COUNT; i++) if (!_stricmp(e, mode_names[i])) g_set.mode = (uint8_t)i;
+    if ((e = getenv("SMO_COOP_HIDE")) && e[0]) g_set.hns_hide_seconds = (uint16_t)atoi(e);
+    if ((e = getenv("SMO_COOP_TIME")) && e[0]) g_set.hns_round_seconds = (uint16_t)atoi(e);
+    if ((e = getenv("SMO_COOP_TIMER"))) g_set.hns_count_up = !_stricmp(e, "up");
+    if ((e = getenv("SMO_COOP_FOUND"))) g_set.hns_found = !_stricmp(e, "watch");
 }
+int coop_follow(void) { return coop_mode_rounds(g_set.mode) ? 1 : g_set.mode == COOP_MODE_FREEROAM ? 0 : g_set.follow_host_world; }
+static const char *travel(void) { return coop_follow() ? "everyone follows the host's kingdom" : "everyone travels alone"; }
 
 int coop_active(void) { return g_state == ST_HOSTING || g_state == ST_JOINED; }
 int coop_is_host(void) { return g_state != ST_JOINED && g_state != ST_JOINING; }
@@ -203,6 +211,28 @@ static void send_players(void) {                            /* host */
 static void send_settings(void) {
     to_all(COOP_MSG_SETTINGS, &g_set, sizeof g_set, 1, 0, net_self());
     net_set_lobby_data("smorc_mode", mode_names[g_set.mode]);
+}
+
+void coop_set_roles(const CoopPlayer *p, int n) {            /* coop_mode.c */
+    EnterCriticalSection(&g_cs);
+    if (g_state == ST_HOSTING) {
+        for (int i = 0; i < n; i++) { int k = find(p[i].id); if (k >= 0) g_pl[k].role = p[i].role; }
+        send_players();
+    }
+    LeaveCriticalSection(&g_cs);
+}
+int coop_change_settings(const CoopSettings *s) {
+    int mode = s->mode;
+    if (g_state != ST_IDLE && g_state != ST_HOSTING) return 0;
+    if (!coop_mode_available(mode)) return 0;
+    if (g_state == ST_HOSTING && mode != g_set.mode && (mode == COOP_MODE_FREEROAM || g_set.mode == COOP_MODE_FREEROAM) && g_npl > 1) return 0;
+    EnterCriticalSection(&g_cs);
+    g_set.mode = (uint8_t)mode; g_set.hns_hide_seconds = s->hns_hide_seconds; g_set.hns_round_seconds = s->hns_round_seconds;
+    g_set.hns_seekers = s->hns_seekers < 1 ? 1 : s->hns_seekers;
+    g_set.hns_found = s->hns_found; g_set.hns_count_up = s->hns_count_up; g_set.follow_host_world = s->follow_host_world;
+    if (g_state == ST_HOSTING) send_settings();
+    LeaveCriticalSection(&g_cs);
+    return 1;
 }
 
 static void list_players(void) {
@@ -331,8 +361,7 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
             if (h.size >= 2 + sizeof g_set + sizeof g_pl[0] * (size_t)k) { g_npl = k; memcpy(g_pl, p + 2 + sizeof g_set, sizeof g_pl[0] * (size_t)k); }
             g_state = ST_JOINED;
             coop_save_event(COOP_EV_JOINED, from);
-            note("joined %s's game as player %d: %s, %s", g_npl ? g_pl[0].name : "the host", p[0] + 1, coop_mode_name(g_set.mode),
-                   g_set.follow_host_world ? "everyone follows the host's kingdom" : "everyone travels alone");
+            note("joined %s's game as player %d: %s, %s", g_npl ? g_pl[0].name : "the host", p[0] + 1, coop_mode_name(g_set.mode), travel());
         } else if (h.type == COOP_MSG_REJECT) {
             char t[520]; snprintf(t, sizeof t, "%.*s", (int)(h.size < 512 ? h.size : 512), (const char *)p);
             char *nl = strchr(t, '\n');
@@ -352,7 +381,7 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
             if (h.size >= 1 + sizeof g_pl[0] * (size_t)k) { g_npl = k; memcpy(g_pl, p + 1, sizeof g_pl[0] * (size_t)k); }
         } else if (h.type == COOP_MSG_SETTINGS && h.size >= sizeof g_set) {
             memcpy(&g_set, p, sizeof g_set);
-            printf("coop: the host set: %s, %s\n", coop_mode_name(g_set.mode), g_set.follow_host_world ? "everyone follows the host's kingdom" : "everyone travels alone");
+            printf("coop: the host set: %s, %s\n", coop_mode_name(g_set.mode), travel());
         } else if (h.type == COOP_MSG_PING) {
             raw(from, net_self(), from, COOP_MSG_PONG, p, h.size, 0);
         } else if (h.type == COOP_MSG_BYE) {
@@ -430,6 +459,8 @@ static DWORD WINAPI net_thread(LPVOID a) {
         net_poll();
         if (!g_inited) { Sleep(2); continue; }               /* started early for Steam (coop_steam_early): only the network until coop_init */
         coop_save_tick();
+        coop_player_idle();
+        coop_mode_tick();
         DWORD now = GetTickCount();
         if (coop_active() && now - g_ping_sent >= 1000) {
             g_ping_sent = now;
@@ -467,7 +498,7 @@ static int open_net(int kind) {
 static void status(void) {
     printf("coop: %s%s%s\n", st_name[g_state], net_kind() == NET_STEAM ? " (Steam)" : net_kind() == NET_UDP ? " (UDP)" : "", coop_is_host() && coop_active() ? ", you are the host" : "");
     if (coop_active()) {
-        printf("coop: mode %s, %s, up to %d players\n", coop_mode_name(g_set.mode), g_set.follow_host_world ? "everyone follows the host's kingdom" : "everyone travels alone (moons shared only within a kingdom)", g_set.max_players);
+        printf("coop: mode %s, %s, up to %d players\n", coop_mode_name(g_set.mode), travel(), g_set.max_players);
         list_players();
     }
 }
@@ -483,8 +514,12 @@ static void usage(void) {
            "coop:   coop leave                       leave (host: end the session)\n"
            "coop:   coop password <text>|off         host: asked of joiners; client: sent when joining\n"
            "coop:   coop say <text>                  a line to everyone\n"
-           "coop:   coop mode coop|hideandseek|tag|freeroam   [host] the game mode\n"
-           "coop:   coop follow on|off               [host] everyone follows the host to other kingdoms\n");
+           "coop:   coop mode coop|hideandseek|prophunt|tag|freeroam   [host] the game mode\n"
+           "coop:   coop follow on|off               [host] everyone follows the host to other kingdoms\n"
+           "coop:   coop round start|stop            [host] a round of hide and seek or tag\n"
+           "coop:   coop round <hide s> <round s> [seekers]   [host] its times (0 = no limit)\n"
+           "coop:   coop round up|down|seek|watch    [host] the time runs up or down; found players seek too or watch\n"
+           "coop:   coop warp <number>               [host] everyone to a kingdom (without a number: the list)\n");
 }
 void coop_command(const char *args) {
     char a[256]; snprintf(a, sizeof a, "%s", args ? args : "");
@@ -531,15 +566,34 @@ void coop_command(const char *args) {
         if (!_stricmp(sub, "mode")) {
             int m = -1;
             for (int i = 0; i < COOP_MODE_COUNT; i++) if (rest && !_stricmp(rest, mode_names[i])) m = i;
-            if (m < 0) { printf("coop: coop mode coop|hideandseek|tag|freeroam\n"); return; }
-            if (!coop_mode_available(m)) { printf("coop: %s is prepared but not playable yet\n", coop_mode_name(m)); return; }
-            g_set.mode = (uint8_t)m;
+            if (m < 0) { printf("coop: coop mode coop|hideandseek|prophunt|tag|freeroam\n"); return; }
+            CoopSettings s = g_set; s.mode = (uint8_t)m;
+            if (!coop_change_settings(&s)) { printf("coop: free roam can only be chosen (or left) while nobody else is in the game\n"); return; }
         } else {
             if (!rest || (_stricmp(rest, "on") && _stricmp(rest, "off"))) { printf("coop: coop follow on|off\n"); return; }
             g_set.follow_host_world = !_stricmp(rest, "on");
         }
         if (g_state == ST_HOSTING) { EnterCriticalSection(&g_cs); send_settings(); LeaveCriticalSection(&g_cs); }
-        printf("coop: %s, %s\n", coop_mode_name(g_set.mode), g_set.follow_host_world ? "everyone follows the host's kingdom" : "everyone travels alone");
+        printf("coop: %s, %s\n", coop_mode_name(g_set.mode), travel());
+        return;
+    }
+    if (!_stricmp(sub, "round")) {
+        if (!coop_is_host() || !coop_active()) { printf("coop: only the host of a running game starts rounds\n"); return; }
+        if (!coop_mode_rounds(g_set.mode)) { printf("coop: %s has no rounds (coop mode hideandseek|prophunt|tag)\n", coop_mode_name(g_set.mode)); return; }
+        int h = g_set.hns_hide_seconds, r = g_set.hns_round_seconds, k = g_set.hns_seekers; CoopSettings s = g_set;
+        if (!rest || !_stricmp(rest, "start")) coop_round_start();
+        else if (!_stricmp(rest, "stop")) coop_round_stop();
+        else if (sscanf(rest, "%d %d %d", &h, &r, &k) >= 2 && h >= 0 && h <= 3600 && r >= 0 && r <= 36000) { s.hns_hide_seconds = (uint16_t)h; s.hns_round_seconds = (uint16_t)r; s.hns_seekers = (uint8_t)k; coop_change_settings(&s); }
+        else if (!_stricmp(rest, "up") || !_stricmp(rest, "down")) { s.hns_count_up = !_stricmp(rest, "up"); coop_change_settings(&s); }
+        else if (!_stricmp(rest, "seek") || !_stricmp(rest, "watch")) { s.hns_found = !_stricmp(rest, "watch"); coop_change_settings(&s); }
+        else printf("coop: coop round start | stop | <seconds to hide> <round seconds, 0 = no limit> [seekers] | up | down | seek | watch\n");
+        return;
+    }
+    if (!_stricmp(sub, "warp")) {
+        int w = rest && rest[0] >= '0' && rest[0] <= '9' ? atoi(rest) : -1;
+        if (!coop_is_host() || !coop_active()) { printf("coop: only the host of a running game moves everyone\n"); return; }
+        if (w < 0 || w >= COOP_WORLDS) { for (int i = 0; i < COOP_WORLDS; i++) printf("coop:   coop warp %-2d  %s%s\n", i, coop_world_name(i), coop_world_open(i) ? "" : " (not reached in this save)"); return; }
+        coop_warp_all(w);
         return;
     }
     printf("coop: unknown: coop %s (coop help)\n", sub);
@@ -601,6 +655,7 @@ void coop_init(void) {
     InitializeCriticalSection(&g_cs);
     g_inited = 1;
     defaults();
+    coop_mode_install();
     { void discord_init(void); discord_init(); }           /* discord_rpc.c: Rich Presence (runtime/discord_config.h) */
     uint64_t id = 1469598103934665603ull;                   /* the game version: its lifted function count and image start */
     id = (id ^ (uint64_t)fn_table_count) * 1099511628211ull;

@@ -33,6 +33,7 @@ typedef struct { uint8_t bits[NMOON / 8]; } MoonsMsg;
 typedef struct { char stage[64], id[128]; } BreakMsg;
 typedef struct { int32_t delta; } CoinsMsg;
 typedef struct { char stage[64], id[128]; } CheckMsg;
+typedef struct { int32_t world; } WarpMsg;
 #define MAX_WORLDS 64
 typedef struct { int32_t status, level, nworld; uint8_t unlocked[MAX_WORLDS]; } HomeMsg;
 #pragma pack(pop)
@@ -418,6 +419,46 @@ static void send_moons(uint64_t file, int my_world) {
     }
 }
 
+/* ---- everyone to a kingdom: the host says where, each game goes as soon as its player moves */
+static const char *const k_home[COOP_WORLDS][2] = {               /* the world list's order */
+    {"CapWorldHomeStage", "Cap Kingdom"}, {"WaterfallWorldHomeStage", "Cascade Kingdom"}, {"SandWorldHomeStage", "Sand Kingdom"},
+    {"LakeWorldHomeStage", "Lake Kingdom"}, {"ForestWorldHomeStage", "Wooded Kingdom"}, {"CloudWorldHomeStage", "Cloud Kingdom"},
+    {"ClashWorldHomeStage", "Lost Kingdom"}, {"CityWorldHomeStage", "Metro Kingdom"}, {"SnowWorldHomeStage", "Snow Kingdom"},
+    {"SeaWorldHomeStage", "Seaside Kingdom"}, {"LavaWorldHomeStage", "Luncheon Kingdom"}, {"BossRaidWorldHomeStage", "Ruined Kingdom"},
+    {"SkyWorldHomeStage", "Bowser's Kingdom"}, {"MoonWorldHomeStage", "Moon Kingdom"}, {"PeachWorldHomeStage", "Mushroom Kingdom"},
+    {"Special1WorldHomeStage", "Dark Side"}, {"Special2WorldHomeStage", "Darker Side"},
+};
+static volatile LONG g_warp = -1, g_open, g_here = -1;             /* g_open: a bit for each unlocked kingdom */
+static DWORD g_warp_at, g_warp_try;
+const char *coop_world_name(int w) { return w >= 0 && w < COOP_WORLDS ? k_home[w][1] : "?"; }
+int coop_world_open(int w) { return w >= 0 && w < COOP_WORLDS && (g_open >> w & 1); }
+int coop_world_here(void) { return (int)g_here; }
+int coop_warp_waiting(void) { return g_warp >= 0 && GetTickCount() - g_warp_at < 60000; }
+static void warp_to(int w) { g_warp_at = GetTickCount(); g_warp_try = 0; InterlockedExchange(&g_warp, w); }
+void coop_warp_all(int w) {
+    if (w < 0 || w >= COOP_WORLDS || !coop_is_host()) return;
+    WarpMsg m = {w};
+    if (coop_active()) coop_send(0, COOP_MSG_WARP, &m, sizeof m, 1);
+    printf("coop: everyone goes to the %s\n", coop_world_name(w));
+    warp_to(w);
+}
+static void warp_tick(Ctx *c, uint64_t holder) {
+    static int test = -1; static DWORD since;                      /* TEST AID: SMO_COOP_WARP=<s>:<kingdom>, s seconds after two play */
+    static int test_s;
+    if (test < 0) { const char *e = getenv("SMO_COOP_WARP"); test = COOP_WORLDS; if (e && strchr(e, ':')) { test_s = atoi(e); test = atoi(strchr(e, ':') + 1); } }
+    if (test < COOP_WORLDS && coop_is_host()) {
+        uint64_t ids[8]; float pos[8][3];
+        if (!since) { if (coop_player_near(ids, pos, 8) > 0) since = GetTickCount(); }
+        else if (GetTickCount() - since > (DWORD)test_s * 1000) { coop_warp_all(test); test = COOP_WORLDS; }
+    }
+    if (g_warp < 0) return;
+    DWORD now = GetTickCount();
+    if (now - g_warp_at > 60000) { InterlockedExchange(&g_warp, -1); return; }
+    if (g_warp_try && now - g_warp_try < 500) return;
+    g_warp_try = now;
+    int w = (int)g_warp, ok = change_stage(c, holder, k_home[w][0]);
+    if (ok) { InterlockedExchange(&g_warp, -1); g_warped_at = now; printf("coop: on the way to the %s\n", coop_world_name(w)); }
+}
 static void follow_host(Ctx *c, uint64_t holder, int my_world, const char *my_stage) {
     if (coop_is_host()) {
         DWORD now = GetTickCount();
@@ -453,7 +494,14 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
     if (!holder || !file || !F.set_got) return;
     g_frame++;
     int my_world = world_of(c, holder);
-    int follow = coop_settings()->follow_host_world;
+    int follow = coop_follow();
+    InterlockedExchange(&g_here, my_world);
+    if (F.unlock && g_frame % 60 == 1) {
+        uint64_t pd = *(uint64_t *)(uintptr_t)(file + HOME_DATA); LONG open = 0;
+        for (int i = 0; pd && i < COOP_WORLDS; i++) if (gcall(c, F.is_unlock, pd, (uint64_t)(uint32_t)i, 0, 0) & 1) open |= 1 << i;
+        InterlockedExchange(&g_open, open);
+    }
+    warp_tick(c, holder);
     if (file != g_have_file) {                                     /* a save (re)loaded: what it has is no news */
         for (int i = 0; i < NMOON; i++) g_have[i] = (uint8_t)got(file, i);
         g_have_file = file; g_coins_seen = -1;
@@ -558,7 +606,10 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
 void coop_world_message(uint64_t from, int type, const uint8_t *data, uint32_t size) {
     (void)from;
     if (!g_ready) return;
-    if (type == COOP_MSG_MOON && size >= sizeof(MoonMsg)) {
+    if (type == COOP_MSG_WARP && size >= sizeof(WarpMsg)) {
+        CoopPlayer h; WarpMsg m; memcpy(&m, data, sizeof m);
+        if (!coop_is_host() && coop_players(&h, 1) == 1 && h.id == from && m.world >= 0 && m.world < COOP_WORLDS) warp_to(m.world);
+    } else if (type == COOP_MSG_MOON && size >= sizeof(MoonMsg)) {
         EnterCriticalSection(&g_lock);
         if (g_nin < 256) memcpy(&g_in[g_nin++], data, sizeof(MoonMsg));
         LeaveCriticalSection(&g_lock);

@@ -93,7 +93,9 @@ static void send_activity(void) {
         if (max < n) max = n;
     }
     const char *place = world >= 0 && world < (int)(sizeof k_kingdoms / sizeof k_kingdoms[0]) ? k_kingdoms[world] : "In the menus";
-    const char *what = !online ? "Playing solo" : host ? "Hosting co-op" : "Playing co-op";
+    int mode = coop_settings()->mode;
+    const char *what = !online ? "Playing solo" : mode == COOP_MODE_HIDE_AND_SEEK ? "Playing hide and seek" : mode == COOP_MODE_PROP_HUNT ? "Playing prop hunt" : mode == COOP_MODE_TAG ? "Playing tag"
+                     : mode == COOP_MODE_FREEROAM ? "Free roam with friends" : host ? "Hosting co-op" : "Playing co-op";
     char party[160] = "";
     if (online) snprintf(party, sizeof party, ",\"party\":{\"id\":\"atlas-%lu\",\"size\":[%d,%d]}", (unsigned long)GetCurrentProcessId(), n, max);
     static unsigned nonce;

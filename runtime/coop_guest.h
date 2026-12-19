@@ -47,6 +47,7 @@ static inline float gcall_rf(Ctx *c, uint64_t fn, uint64_t a0) {   /* float f(th
 
 /* coop_player.c for coop_enemy.c */
 uint64_t coop_player_local(int what);        /* 0 the player (PlayerActorHakoniwa), 1 its HackCap, 2 the captured actor */
+void coop_player_stage_gone(void);           /* a new stage loads */
 int coop_player_near(uint64_t *ids, float (*pos)[3], int max);   /* the other players in this stage: id, position */
 /* coop_enemy.c */
 int coop_player_making(void);
@@ -58,6 +59,14 @@ void coop_enemy_take(uint64_t actor);               /* this game runs the enemy 
 void coop_enemy_tick(Ctx *c);                       /* every frame, from the player's movement */
 void coop_enemy_message(uint64_t from, int type, const uint8_t *data, uint32_t size);   /* network thread */
 int  coop_enemy_index(uint64_t actor);
+/* coop_prop.c */
+void coop_prop_install(void);
+void coop_prop_scene_begin(void);
+void coop_prop_make(Ctx *c, uint64_t info, int puppets);
+int  coop_prop_puppet(Ctx *c, int r, const char *name, const float *pos, const float *quat);
+int  coop_prop_hit(int r, const float *quat, const float *a, const float *b);
+int  coop_prop_own(Ctx *c, uint64_t player, const float *pos, const float *quat, char *name, size_t cap);
+int  coop_watch_tick(Ctx *c, uint64_t player);
 /* coop_world.c */
 void coop_world_install(void);
 void coop_world_scene_begin(void);                  /* StageScene::init */

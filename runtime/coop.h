@@ -29,6 +29,7 @@ enum {
     COOP_MSG_PONG,
     COOP_MSG_BYE,                /* leaving (host: the session ends) */
     COOP_MSG_CHAT,               /* text to everyone (the host relays) */
+    COOP_MSG_WISH,               /* client -> host: the role they want (uint32) */
     COOP_MSG_SAVE_FIRST   = 0x100,   /* stage 2: the host's save file and achievements */
     COOP_MSG_PLAYER_FIRST = 0x200,   /* stage 3: each player's Mario, cap and capture */
     COOP_MSG_PLAYER_STATE = 0x200,   /*   30 a second, unreliable (also when the host passes it on) */
@@ -61,6 +62,7 @@ const char *coop_mode_name(int mode);
 int coop_mode_available(int mode);   /* 1 once the mode is implemented */
 
 /* Player roles (modes use them; the co-op playthrough has only PLAYER). */
+enum { COOP_WISH_ANY = 0, COOP_WISH_HIDE, COOP_WISH_SEEK };     /* tag: not it, it */
 enum { COOP_ROLE_PLAYER = 0, COOP_ROLE_HIDER, COOP_ROLE_SEEKER, COOP_ROLE_IT, COOP_ROLE_SPECTATOR };
 
 /* The host's settings, sent to everyone (COOP_MSG_WELCOME / COOP_MSG_SETTINGS). Fixed layout, little endian. */
@@ -76,7 +78,8 @@ typedef struct {
     uint8_t  hns_seekers;        /* hide and seek: seekers at the start */
     uint8_t  hns_found;          /* a found hider: 0 seeks too, 1 watches the ones still hidden */
     uint8_t  hns_count_up;       /* 0: the time runs down, then the hiders win; 1: it runs up until the last one is found, who wins */
-    uint8_t  reserved[21];
+    uint8_t  hns_roles;          /* 1: each player may say which role they want (CoopPlayer.wish) */
+    uint8_t  reserved[20];
 } CoopSettings;
 
 typedef struct {
@@ -85,7 +88,7 @@ typedef struct {
     uint8_t  index;              /* 0 = host */
     uint8_t  role;               /* COOP_ROLE_* */
     uint16_t ping_ms;
-    uint32_t reserved;
+    uint32_t wish;               /* COOP_WISH_*: the role they want in the next rounds, when the host allows it */
 } CoopPlayer;
 #pragma pack(pop)
 
@@ -138,6 +141,10 @@ int  coop_mode_line(char *out, size_t cap);  /* the line at the bottom of the pi
 int  coop_mode_tag(int role);                /* a name tag: 0 none, 1 the name, 2 marked as "it" */
 int  coop_mode_unseen(void);                 /* this player does not see the others now */
 int  coop_mode_hold(void);                   /* this player stands still now */
+int  coop_mode_waits(void);                  /* this player seeks and waits in the Odyssey until the others are hidden */
+int  coop_mode_hiding(void);                 /* this player hides now (the Odyssey is the seekers') */
+int  coop_world_inside(void);                /* this player is inside the Odyssey */
+void coop_set_wish(uint32_t wish);           /* the role this player wants */
 void coop_set_roles(const CoopPlayer *p, int n);          /* host: the roles of these players, told to everyone (coop.c) */
 int  coop_follow(void);                      /* everyone follows the host to another kingdom (always in rounds, never in free roam) */
 /* host: 0 = not possible now (free roam has other saves than the other modes: only while alone) */

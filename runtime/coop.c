@@ -162,6 +162,7 @@ static void defaults(void) {
     if ((e = getenv("SMO_COOP_TIME")) && e[0]) g_set.hns_round_seconds = (uint16_t)atoi(e);
     if ((e = getenv("SMO_COOP_TIMER"))) g_set.hns_count_up = !_stricmp(e, "up");
     if ((e = getenv("SMO_COOP_FOUND"))) g_set.hns_found = !_stricmp(e, "watch");
+    if ((e = getenv("SMO_COOP_ROLES"))) g_set.hns_roles = e[0] == '1';
 }
 int coop_follow(void) { return coop_mode_rounds(g_set.mode) ? 1 : g_set.mode == COOP_MODE_FREEROAM ? 0 : g_set.follow_host_world; }
 static const char *travel(void) { return coop_follow() ? "everyone follows the host's kingdom" : "everyone travels alone"; }
@@ -221,6 +222,15 @@ void coop_set_roles(const CoopPlayer *p, int n) {            /* coop_mode.c */
     }
     LeaveCriticalSection(&g_cs);
 }
+void coop_set_wish(uint32_t wish) {                          /* the online menu, the console */
+    if (wish > COOP_WISH_SEEK) return;
+    EnterCriticalSection(&g_cs);
+    int k = find(net_self());
+    if (k >= 0) g_pl[k].wish = wish;                        /* a client's is told by the host's next list */
+    if (g_state == ST_HOSTING) send_players();
+    else if (g_state == ST_JOINED) raw(g_host, net_self(), 0, COOP_MSG_WISH, &wish, sizeof wish, 1);
+    LeaveCriticalSection(&g_cs);
+}
 int coop_change_settings(const CoopSettings *s) {
     int mode = s->mode;
     if (g_state != ST_IDLE && g_state != ST_HOSTING) return 0;
@@ -229,7 +239,7 @@ int coop_change_settings(const CoopSettings *s) {
     EnterCriticalSection(&g_cs);
     g_set.mode = (uint8_t)mode; g_set.hns_hide_seconds = s->hns_hide_seconds; g_set.hns_round_seconds = s->hns_round_seconds;
     g_set.hns_seekers = s->hns_seekers < 1 ? 1 : s->hns_seekers;
-    g_set.hns_found = s->hns_found; g_set.hns_count_up = s->hns_count_up; g_set.follow_host_world = s->follow_host_world;
+    g_set.hns_found = s->hns_found; g_set.hns_count_up = s->hns_count_up; g_set.hns_roles = s->hns_roles; g_set.follow_host_world = s->follow_host_world;
     if (g_state == ST_HOSTING) send_settings();
     LeaveCriticalSection(&g_cs);
     return 1;
@@ -337,6 +347,9 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
             uint32_t t; memcpy(&t, p, 4); g_pl[i].ping_ms = (uint16_t)(now - t > 65535 ? 65535 : now - t);
         } else if (h.type == COOP_MSG_PING) {
             raw(from, net_self(), from, COOP_MSG_PONG, p, h.size, 0);
+        } else if (h.type == COOP_MSG_WISH && h.size >= 4) {
+            uint32_t w; memcpy(&w, p, 4);
+            if (w <= COOP_WISH_SEEK) { g_pl[i].wish = w; printf("coop: %s wants %s\n", g_pl[i].name, w == COOP_WISH_SEEK ? "to seek" : w ? "to hide" : "any role"); send_players(); }
         } else if (h.type == COOP_MSG_BYE) {
             note("%s left", g_pl[i].name);
             g_pl[i] = g_pl[--g_npl]; g_heard[i] = g_heard[g_npl];
@@ -380,6 +393,7 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
             int k = p[0]; if (k > COOP_MAX_PLAYERS) k = COOP_MAX_PLAYERS;
             if (h.size >= 1 + sizeof g_pl[0] * (size_t)k) { g_npl = k; memcpy(g_pl, p + 1, sizeof g_pl[0] * (size_t)k); }
         } else if (h.type == COOP_MSG_SETTINGS && h.size >= sizeof g_set) {
+            if (p[offsetof(CoopSettings, hns_roles)] && !g_set.hns_roles) note2("The host lets you choose your role", "In the online menu (F4)");
             memcpy(&g_set, p, sizeof g_set);
             printf("coop: the host set: %s, %s\n", coop_mode_name(g_set.mode), travel());
         } else if (h.type == COOP_MSG_PING) {
@@ -519,6 +533,8 @@ static void usage(void) {
            "coop:   coop round start|stop            [host] a round of hide and seek or tag\n"
            "coop:   coop round <hide s> <round s> [seekers]   [host] its times (0 = no limit)\n"
            "coop:   coop round up|down|seek|watch    [host] the time runs up or down; found players seek too or watch\n"
+           "coop:   coop round roles on|off          [host] everyone may choose their role\n"
+           "coop:   coop role any|hide|seek          the role you want, when the host allows it\n"
            "coop:   coop warp <number>               [host] everyone to a kingdom (without a number: the list)\n");
 }
 void coop_command(const char *args) {
@@ -586,7 +602,15 @@ void coop_command(const char *args) {
         else if (sscanf(rest, "%d %d %d", &h, &r, &k) >= 2 && h >= 0 && h <= 3600 && r >= 0 && r <= 36000) { s.hns_hide_seconds = (uint16_t)h; s.hns_round_seconds = (uint16_t)r; s.hns_seekers = (uint8_t)k; coop_change_settings(&s); }
         else if (!_stricmp(rest, "up") || !_stricmp(rest, "down")) { s.hns_count_up = !_stricmp(rest, "up"); coop_change_settings(&s); }
         else if (!_stricmp(rest, "seek") || !_stricmp(rest, "watch")) { s.hns_found = !_stricmp(rest, "watch"); coop_change_settings(&s); }
-        else printf("coop: coop round start | stop | <seconds to hide> <round seconds, 0 = no limit> [seekers] | up | down | seek | watch\n");
+        else if (!_strnicmp(rest, "roles ", 6)) { s.hns_roles = !_stricmp(rest + 6, "on"); coop_change_settings(&s); }
+        else printf("coop: coop round start | stop | <seconds to hide> <round seconds, 0 = no limit> [seekers] | up | down | seek | watch | roles on|off\n");
+        return;
+    }
+    if (!_stricmp(sub, "role")) {
+        int w = !rest ? -1 : !_stricmp(rest, "any") ? COOP_WISH_ANY : !_stricmp(rest, "hide") ? COOP_WISH_HIDE : !_stricmp(rest, "seek") ? COOP_WISH_SEEK : -1;
+        if (w < 0) { printf("coop: coop role any|hide|seek\n"); return; }
+        if (!coop_active() || !g_set.hns_roles) { printf("coop: the host does not let the players choose their role\n"); return; }
+        coop_set_wish((uint32_t)w);
         return;
     }
     if (!_stricmp(sub, "warp")) {

@@ -62,13 +62,14 @@ static int got(uint64_t file, int i) {
     return arr && *(uint8_t *)(uintptr_t)(arr + (uint64_t)i * 0x238 + 465) != 0;
 }
 static int world_of(Ctx *c, uint64_t holder) { return F.world_id ? (int)(int32_t)gcall(c, F.world_id, holder, 0, 0, 0) : -1; }
-/* GameDataFunction::tryChangeNextStage with a ChangeStageInfo(holder, entrance "start", stage, false, scenario -1 = as
+/* GameDataFunction::tryChangeNextStage with a ChangeStageInfo(holder, entrance, stage, false, scenario -1 = as
  * the save has it, SubScenarioType 0): the game's own stage change */
-static int change_stage(Ctx *c, uint64_t holder, const char *stage) {
+static int change_stage_at(Ctx *c, uint64_t holder, const char *stage, const char *at) {
     static __declspec(align(16)) uint8_t info[2048];
     static char st[64];
-    static const char entrance[] = "start";
+    static char entrance[64];
     if (!F.change_ctor || !F.change) return 0;
+    snprintf(entrance, sizeof entrance, "%s", at);
     snprintf(st, sizeof st, "%s", stage);
     memset(info, 0, sizeof info);
     Ctx keep; memcpy(&keep, c, sizeof keep);
@@ -78,6 +79,7 @@ static int change_stage(Ctx *c, uint64_t holder, const char *stage) {
     memcpy(c, &keep, sizeof keep);
     return (int)(gcall(c, F.change, holder, (uint64_t)(uintptr_t)info, 0, 0) & 1);
 }
+static int change_stage(Ctx *c, uint64_t holder, const char *stage) { return change_stage_at(c, holder, stage, "start"); }
 static int debug(void) { static int d = -1; if (d < 0) d = getenv("SMO_WORLD_DEBUG") && getenv("SMO_WORLD_DEBUG")[0] == '1'; return d; }
 
 /* ---- purple coins (CoinCollect). GameDataFile::addCoinCollect(const al::PlacementId *) looks the coin up with
@@ -459,6 +461,43 @@ static void warp_tick(Ctx *c, uint64_t holder) {
     int w = (int)g_warp, ok = change_stage(c, holder, k_home[w][0]);
     if (ok) { InterlockedExchange(&g_warp, -1); g_warped_at = now; printf("coop: on the way to the %s\n", coop_world_name(w)); }
 }
+/* ---- hide and seek, prop hunt: the seekers wait inside the Odyssey while the others hide (its inside is a stage of its
+ * own). They can walk about there; its way out, an area in front of the door, does nothing, and they are kept in front
+ * of it. Then they come out at its door. A hider who is inside when the round begins goes out: it is the seekers'. */
+#define INSIDE "HomeShipInsideStage"
+#define DOOR_Z (-590.0f)                                           /* the area begins at -540 (obj471) */
+static volatile LONG g_inside, g_locked;
+static struct { uint64_t get_trans, set_z; } D;
+int coop_world_inside(void) { return (int)g_inside; }
+int coop_world_locked(void) { return (int)g_locked; }             /* nnhid.c: no map, it can travel */
+static void exit_hook(Ctx *c, void (*original)(Ctx *c)) {          /* GameDataFunction::findAreaAndChangeNextStage */
+    if (g_locked || (coop_active() && coop_mode_waits() && g_inside)) return;
+    original(c);
+}
+static void odyssey_tick(Ctx *c, uint64_t holder, int my_world, const char *my_stage) {
+    static int sent, leaving, home = -1; static DWORD tried, going;   /* going: the game took the stage change then (it may wait for a talk to end) */
+    int in = !strcmp(my_stage, INSIDE), wait = coop_mode_waits();
+    if (my_world >= 0 && my_world < COOP_WORLDS) home = my_world;
+    InterlockedExchange(&g_inside, in); InterlockedExchange(&g_locked, in && wait);
+    if (in && wait) {
+        sent = 1; leaving = 0; going = 0;
+        uint64_t pl = coop_player_local(0);
+        const float *at = pl && D.get_trans ? (const float *)(uintptr_t)gcall(c, D.get_trans, pl, 0, 0, 0) : NULL;
+        if (at && at[2] > DOOR_Z) { static int said; float z = DOOR_Z; if (!said++) printf("coop: kept in the Odyssey\n"); gcall_f(c, D.set_z, pl, &z, 1); }
+        return;
+    }
+    if (!in && !wait) {                                            /* a change still waiting brings them in later: then out again */
+        if (leaving || !going || GetTickCount() - going > 60000) { sent = leaving = 0; going = 0; }
+        return;
+    }
+    if (in && !leaving) going = 0;                                  /* arrived too late: the round is over */
+    if (in && !sent && !coop_mode_hiding()) return;                /* went in by themselves */
+    DWORD now = GetTickCount();
+    if (g_warp >= 0 || (going && now - going < 10000) || now - tried < 300) return;
+    tried = now;
+    if (!in) { if (change_stage(c, holder, INSIDE)) { if (!going) printf("coop: waiting in the Odyssey\n"); sent = 1; leaving = 0; going = now; } }
+    else if (home >= 0 && change_stage_at(c, holder, k_home[home][0], "HomeEntrance")) { sent = leaving = 1; going = now; printf("coop: out of the Odyssey\n"); }
+}
 static void follow_host(Ctx *c, uint64_t holder, int my_world, const char *my_stage) {
     if (coop_is_host()) {
         DWORD now = GetTickCount();
@@ -502,6 +541,12 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
         InterlockedExchange(&g_open, open);
     }
     warp_tick(c, holder);
+    odyssey_tick(c, holder, my_world, my_stage ? my_stage : "");
+    { static const char *to = NULL; static DWORD t0; static int done;                 /* TEST AID: SMO_COOP_STAGE=<s>:<stage> */
+      if (!done && !to) { to = getenv("SMO_COOP_STAGE"); if (!to || !strchr(to, ':')) done = 1; }
+      uint64_t ids[8]; float pos[8][3];                            /* s seconds after two play */
+      if (!done && !t0 && coop_player_near(ids, pos, 8) > 0) t0 = GetTickCount();
+      if (!done && t0 && GetTickCount() - t0 > (DWORD)atoi(to) * 1000 && change_stage(c, holder, strchr(to, ':') + 1)) { done = 1; printf("coop: test: to %s\n", strchr(to, ':') + 1); } }
     if (file != g_have_file) {                                     /* a save (re)loaded: what it has is no news */
         for (int i = 0; i < NMOON; i++) g_have[i] = (uint8_t)got(file, i);
         g_have_file = file; g_coins_seen = -1;
@@ -656,6 +701,10 @@ void coop_world_install(void) {
     F.change_ctor = modapi_symbol("_ZN15ChangeStageInfoC1EPK14GameDataHolderPKcS4_biNS_15SubScenarioTypeE");
     F.change = modapi_symbol("_ZN16GameDataFunction18tryChangeNextStageE20GameDataHolderWriterPK15ChangeStageInfo");
     F.add_coin = modapi_symbol("_ZN12GameDataFile7addCoinEi");
+    D.get_trans = modapi_symbol("_ZN2al8getTransEPKNS_9LiveActorE");
+    D.set_z = modapi_symbol("_ZN2al9setTransZEPNS_9LiveActorEf");
+    if (!D.set_z) D.get_trans = 0;
+    modapi_hook_name("_ZN16GameDataFunction26findAreaAndChangeNextStageE20GameDataHolderWriterPKN2al9LiveActorEPKN4sead7Vector3IfEE", exit_hook);
     if (F.add_coin) {                                        /* ldr w9, [x0, #count]: the count's place in this version */
         uint32_t ins = *(const uint32_t *)(uintptr_t)F.add_coin;
         if ((ins & 0xffc003ffu) == 0xb9400009u) COIN_OFF = ((ins >> 10) & 0xfff) * 4;

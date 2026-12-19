@@ -61,6 +61,8 @@ Everything is also in the console, `coop help` lists it:
 | `coop mode ...`, `coop follow on\|off` | host only |
 | `coop round start\|stop`, `coop round <hide s> <round s> [seekers]` | host only: a round, its times (0 = no limit) |
 | `coop round up\|down`, `coop round seek\|watch` | host only: the timer's direction, what found players do |
+| `coop round roles on\|off` | host only: everyone may choose their role |
+| `coop role any\|hide\|seek` | the role you want, when the host allows it |
 | `coop warp [number]` | host only: everyone to a kingdom; without a number the list |
 
 Steam needs Valve's `steam_api64.dll` (Steamworks SDK). It is shipped in `third_party/steamworks/win64/` (Valve's file
@@ -216,8 +218,9 @@ shader stages made at run time with `smo_glslang.dll`). It is not hidden behind 
 The host chooses the mode when opening the game and can change it and its settings while playing. The host's game runs
 the rounds (`runtime/coop_mode.c`); the others show them: a line at the bottom of the picture, pop-ups, name tags.
 
-- **Hide and seek:** the seekers (drawn by lot) stand still and do not see the others until the hiding time is over.
-  A seeker finds a hider by touching them. Hiders have no name tag; a captured enemy is a good disguise.
+- **Hide and seek:** the seekers are drawn by lot. Until the hiding time is over they are inside the Odyssey, can walk
+  about there but not leave it, and do not see the others; then they come out at its door. This also works in a kingdom
+  where the Odyssey has not landed. A seeker finds a hider by touching them. Hiders have no name tag; a captured enemy is a good disguise.
 - **Prop hunt:** the hiders become objects of the kingdom; Y gives another one while hiding. The object has the collision
   of the real one: others bump into it and stand on it. Only Cappy thrown at it finds the player behind it. Up to 12
   objects per stage, of a fitting size, are chosen by a hash of their names, so every game has the same ones. They are made
@@ -234,6 +237,9 @@ Settings of hide and seek and prop hunt:
   found, and who was hidden the longest wins.
 - **Found players:** *seek too*, or *watch* the ones still hidden (A: the next one).
 - Time to hide, round length (timer down), number of seekers at the start.
+- **Choosing roles** (also in tag): *allowed* gives everyone the row *My role* on the first page of the online menu: any,
+  hide or seek (tag: any, run or be it). Who wants to seek comes first, then who does not mind, then the others; among
+  equals, who has been it least often. With *off* the lot decides.
 
 Whoever joins during a round plays along: as a hider while the others still hide, after that as a seeker.
 
@@ -242,7 +248,8 @@ the journey can skip parts of the story in that save.
 
 For tests (environment): `SMO_COOP_MODE=hideandseek|prophunt|tag|freeroam`, `SMO_COOP_ROUND=<s>` starts a round that many
 seconds after two play, `SMO_COOP_HIDE` and `SMO_COOP_TIME` (seconds), `SMO_COOP_TIMER=up`, `SMO_COOP_FOUND=watch`,
-`SMO_COOP_FIRST=<player>` the first seeker, `SMO_COOP_WARP=<s>:<kingdom>`, `SMO_COOP_WATCH=1` the seeker watches,
+`SMO_COOP_FIRST=<player>` the first seeker, `SMO_COOP_WARP=<s>:<kingdom>`, `SMO_COOP_STAGE=<s>:<stage>` takes
+this player alone to a stage, `SMO_COOP_ROLES=1` roles can be chosen, `SMO_COOP_WATCH=1` the seeker watches,
 `SMO_ONLINE_KEYS=<u d l r A B L R>` presses keys in the menu of a running game,
 `SMO_PROP_DEBUG=1` lists the objects of the stage with their sizes, `SMO_TEST_CAP=1` gives Mario Cappy in a save without.
 

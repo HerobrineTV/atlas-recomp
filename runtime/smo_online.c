@@ -80,7 +80,7 @@ static int assets(void) {
 enum { PG_GAMES, PG_HOST, PG_SESSION };
 enum { R_ACTION, R_HEAD, R_GAME, R_OPTION, R_INFO };
 enum { ACT_HOST = 1, ACT_REFRESH, ACT_OPEN, ACT_BACK, ACT_INVITE, ACT_LEAVE, ACT_CLOSE, OPT_LOBBY, OPT_PASSWORD, OPT_PLAYERS, OPT_MODE, OPT_FOLLOW,
-       ACT_START, ACT_STOP, OPT_HIDE, OPT_ROUND, OPT_SEEKERS, OPT_TIMER, OPT_FOUND, ACT_WARP = 100 /* + the kingdom */ };
+       ACT_START, ACT_STOP, OPT_HIDE, OPT_ROUND, OPT_SEEKERS, OPT_TIMER, OPT_FOUND, OPT_ROLES, OPT_WISH, ACT_WARP = 100 /* + the kingdom */ };
 enum { TAB_PLAYERS, TAB_MODE, TAB_WORLDS, TABS };
 typedef struct { int kind, id, game, dim; char text[96], value[64]; } Row;
 static struct {
@@ -125,6 +125,7 @@ static void mode_rows(const CoopSettings *s) {
     if (hides) snprintf(add(R_OPTION, OPT_TIMER, "Timer")->value, 64, "%s", s->hns_count_up ? "counts up" : "counts down");
     Row *r = hides && s->hns_count_up ? NULL : add(R_OPTION, OPT_ROUND, "Length of a round");
     if (!r) {} else if (!round) snprintf(r->value, 64, "no limit"); else if (round % 60) snprintf(r->value, 64, "%d s", round); else snprintf(r->value, 64, "%d min", round / 60);
+    snprintf(add(R_OPTION, OPT_ROLES, "Choosing roles")->value, 64, "%s", s->hns_roles ? "allowed" : "off");
     if (!hides) return;
     snprintf(add(R_OPTION, OPT_FOUND, "Found players")->value, 64, "%s", s->hns_found ? "watch" : "seek too");
     snprintf(add(R_OPTION, OPT_SEEKERS, "Seekers at the start")->value, 64, "%d", s->hns_seekers);
@@ -138,6 +139,7 @@ static const char *role_name(int role) {
     return role >= 0 && role < 5 ? k[role] : "";
 }
 
+static const char *wish_name(uint32_t w, int tag) { return w == COOP_WISH_SEEK ? tag ? "be it" : "seek" : w == COOP_WISH_HIDE ? tag ? "run" : "hide" : "any"; }
 static void build_rows(void);
 static void build(void) {                                 /* the rows, in the game's language (names stay as they are) */
     build_rows();
@@ -204,8 +206,11 @@ static void build_rows(void) {
             r->game = -2;                                  /* a name: not translated */
             if (i && !you) snprintf(r->value, sizeof r->value, "%u ms", pl[i].ping_ms);
             else snprintf(r->value, sizeof r->value, "%s", tr(i ? "you" : you ? "host, you" : "host"));
+            if (!role[0] && s->hns_roles && coop_mode_rounds(s->mode) && pl[i].wish) role = wish_name(pl[i].wish, s->mode == COOP_MODE_TAG);
             if (role[0]) { size_t k = strlen(r->value); snprintf(r->value + k, sizeof r->value - k, ", %s", tr(role)); }
         }
+        if ((st == 2 || st == 4) && s->hns_roles && coop_mode_rounds(s->mode))
+            for (int i = 0; i < np; i++) if (pl[i].id == net_self()) snprintf(add(R_OPTION, OPT_WISH, "My role")->value, 64, "%s", wish_name(pl[i].wish, s->mode == COOP_MODE_TAG));
         if (st == 2 && net_kind() == NET_STEAM) add(R_ACTION, ACT_INVITE, "Invite friends (Steam)");
         if (st == 2 && coop_mode_rounds(s->mode)) add(R_ACTION, running ? ACT_STOP : ACT_START, running ? "End the round" : "Start a round");
         add(R_ACTION, ACT_LEAVE, st == 2 ? "End the online game" : "Leave the online game");
@@ -342,7 +347,7 @@ static void draw(void) {
             {"Prop hunt", "Hide as an object of the", "kingdom. The seekers throw", "Cappy to find you"}};
         snprintf(l1, sizeof l1, "%s", k[m][0]); snprintf(l2, sizeof l2, "%s", k[m][1]); snprintf(l3, sizeof l3, "%s", k[m][2]); snprintf(l4, sizeof l4, "%s", k[m][3]); }
     else if (c && c->id == ACT_START) { snprintf(l1, sizeof l1, "Start a round"); snprintf(l2, sizeof l2, "Roles are dealt out, the time"); snprintf(l3, sizeof l3, "runs at once. At least two"); snprintf(l4, sizeof l4, "players must be in the game"); }
-    else if (c && c->id == OPT_HIDE) { snprintf(l1, sizeof l1, "Time to hide"); snprintf(l2, sizeof l2, "Meanwhile the seekers stand"); snprintf(l3, sizeof l3, "still and do not see the others"); }
+    else if (c && c->id == OPT_HIDE) { snprintf(l1, sizeof l1, "Time to hide"); snprintf(l2, sizeof l2, "Meanwhile the seekers wait"); snprintf(l3, sizeof l3, "in the Odyssey and cannot"); snprintf(l4, sizeof l4, "come out"); }
     else if (c && c->id >= ACT_WARP) {
         snprintf(l1, sizeof l1, "%s", coop_world_name(c->id - ACT_WARP));
         if (coop_world_open(c->id - ACT_WARP)) { snprintf(l2, sizeof l2, "All players go there"); }
@@ -352,6 +357,8 @@ static void draw(void) {
     else if (c && c->id == OPT_TIMER) { snprintf(l1, sizeof l1, "Timer"); snprintf(l2, sizeof l2, "down: hidden until the end wins"); snprintf(l3, sizeof l3, "up: until all are found, who hid"); snprintf(l4, sizeof l4, "the longest wins"); }
     else if (c && c->id == OPT_FOUND) { snprintf(l1, sizeof l1, "Found players"); snprintf(l2, sizeof l2, "seek too: they join the seekers"); snprintf(l3, sizeof l3, "watch: they follow the ones"); snprintf(l4, sizeof l4, "still hidden"); }
     else if (c && c->id == OPT_ROUND) { snprintf(l1, sizeof l1, "Length of a round"); snprintf(l2, sizeof l2, "When the time is up, the round"); snprintf(l3, sizeof l3, "is decided"); }
+    else if (c && c->id == OPT_ROLES) { snprintf(l1, sizeof l1, "Choosing roles"); snprintf(l2, sizeof l2, "allowed: everyone says in the"); snprintf(l3, sizeof l3, "menu which role they want"); }
+    else if (c && c->id == OPT_WISH) { snprintf(l1, sizeof l1, "My role"); snprintf(l2, sizeof l2, "For the next rounds. If too"); snprintf(l3, sizeof l3, "many want the same role, it"); snprintf(l4, sizeof l4, "is drawn by lot"); }
     else if (c && c->id == OPT_SEEKERS) { snprintf(l1, sizeof l1, "Seekers at the start"); snprintf(l2, sizeof l2, "Drawn by lot, each player"); snprintf(l3, sizeof l3, "gets a turn"); }
     if (l1[0]) {
         ui_menu_window(d, scr, 150.0f + 3.0f, -150.0f - 5.0f, 610.0f + 3.0f, 150.0f - 3.0f, &A.corner_sh, 12.0f, 0x00000050);
@@ -383,14 +390,19 @@ static void change(const Row *r, int dir) {               /* left / right on an 
     const int id = r->id;
     switch (id) {
     case OPT_LOBBY: O.lobby = (O.lobby + 4 + dir) % 4; break;
+    case OPT_WISH: {
+        CoopPlayer pl[COOP_MAX_PLAYERS]; int np = coop_players(pl, COOP_MAX_PLAYERS);
+        for (int i = 0; i < np; i++) if (pl[i].id == net_self()) coop_set_wish((pl[i].wish + 3 + (uint32_t)dir) % 3);
+        break; }
     case OPT_PLAYERS: O.players += dir; if (O.players < 2) O.players = COOP_MAX_PLAYERS; if (O.players > COOP_MAX_PLAYERS) O.players = 2; break;
-    case OPT_MODE: case OPT_HIDE: case OPT_ROUND: case OPT_SEEKERS: case OPT_TIMER: case OPT_FOUND: case OPT_FOLLOW: {
+    case OPT_MODE: case OPT_HIDE: case OPT_ROUND: case OPT_SEEKERS: case OPT_TIMER: case OPT_FOUND: case OPT_ROLES: case OPT_FOLLOW: {
         const CoopSettings *s = coop_settings(); int live = O.page == PG_SESSION;
         CoopSettings n = live ? *s : O.set;
         if (r->id == OPT_HIDE) n.hns_hide_seconds = (uint16_t)step(k_hide, 8, n.hns_hide_seconds, dir);
         else if (r->id == OPT_ROUND) n.hns_round_seconds = (uint16_t)step(k_round, 8, n.hns_round_seconds, dir);
         else if (r->id == OPT_TIMER) n.hns_count_up = !n.hns_count_up;
         else if (r->id == OPT_FOUND) n.hns_found = !n.hns_found;
+        else if (r->id == OPT_ROLES) n.hns_roles = !n.hns_roles;
         else if (r->id == OPT_FOLLOW) n.follow_host_world = !n.follow_host_world;
         else if (r->id == OPT_SEEKERS) { int most = (live ? s->max_players : O.players) - 1, seek = n.hns_seekers + dir; n.hns_seekers = (uint8_t)(seek < 1 ? most : seek > most ? 1 : seek); }
         else {

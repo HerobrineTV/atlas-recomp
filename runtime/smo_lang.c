@@ -107,7 +107,7 @@ static const char *const k_de[][2] = {
     /* the game modes (coop_mode.c) */
     {"HIDE AND SEEK", "VERSTECKEN"}, {"TAG", "FANGEN"}, {"You are it!", "Du bist dran!"}, {"* is it!", "* ist dran!"}, {"* is it now!", "* ist jetzt dran!"},
     {"Touch someone to pass it on", "Berühre jemanden, um es weiterzugeben"}, {"Do not let them touch you", "Lass dich nicht berühren"},
-    {"You seek!", "Du suchst!"}, {"The others hide for * seconds", "Die anderen verstecken sich * Sekunden lang"}, {"Hide!", "Versteck dich!"},
+    {"You seek!", "Du suchst!"}, {"Wait in the Odyssey for * seconds", "Warte * Sekunden in der Odyssee"}, {"Hide!", "Versteck dich!"},
     {"You have * seconds. A captured enemy is a good disguise", "Du hast * Sekunden. Ein gekaperter Gegner ist eine gute Tarnung"},
     {"Go and find them!", "Such sie!"}, {"The seekers are on their way!", "Die Sucher sind unterwegs!"},
     {"Touch a hidden player to find them", "Berühre versteckte Spieler, um sie zu finden"}, {"Stay hidden until the time is up", "Bleib versteckt, bis die Zeit um ist"},
@@ -160,7 +160,11 @@ static const char *const k_de[][2] = {
     {"Tag", "Fangen"}, {"One player is it. Whoever", "Einer ist dran. Wen er"}, {"they touch is it next. Who is", "berührt, ist als Nächster dran."}, {"it at the end loses", "Wer es am Ende ist, verliert"},
     {"Free roam", "Freies Spiel"}, {"Everyone on their own save,", "Jeder auf dem eigenen Stand,"}, {"in any kingdom. You see each", "in jedem Land. Ihr seht euch,"}, {"other, progress stays your own", "der Fortschritt bleibt deiner"},
     {"Roles are dealt out, the time", "Die Rollen werden verlost, die"}, {"runs at once. At least two", "Zeit läuft sofort. Mindestens"}, {"players must be in the game", "zwei müssen im Spiel sein"},
-    {"Meanwhile the seekers stand", "Solange stehen die Sucher"}, {"still and do not see the others", "still und sehen niemanden"},
+    {"Meanwhile the seekers wait", "Solange warten die Sucher in"}, {"in the Odyssey and cannot", "der Odyssee und können nicht"}, {"come out", "heraus"},
+    {"Choosing roles", "Rollenauswahl"}, {"allowed", "erlaubt"}, {"allowed: everyone says in the", "Erlaubt: Jeder stellt im Menü"}, {"menu which role they want", "ein, welche Rolle er möchte"},
+    {"My role", "Meine Rolle"}, {"any", "egal"}, {"seek", "suchen"}, {"hide", "verstecken"}, {"be it", "fangen"}, {"run", "weglaufen"},
+    {"For the next rounds. If too", "Für die nächsten Runden."}, {"many want the same role, it", "Wollen zu viele dieselbe"}, {"is drawn by lot", "Rolle, entscheidet das Los"},
+    {"The host lets you choose your role", "Du darfst deine Rolle wählen"}, {"In the online menu (F4)", "Im Online-Menü (F4)"},
     {"When the time is up, the round", "Ist die Zeit um, wird die"}, {"is decided", "Runde entschieden"},
 };
 #define N_DE ((int)(sizeof k_de / sizeof k_de[0]))

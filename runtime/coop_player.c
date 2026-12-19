@@ -337,6 +337,7 @@ static void end_init_hook(Ctx *c, void (*original)(Ctx *c)) {      /* al::Scene:
 
 static void init_player_hook(Ctx *c, void (*original)(Ctx *c)) {   /* PlayerActorHakoniwa::initPlayer(ActorInitInfo&, PlayerInitInfo&) */
     uint64_t self = c->x[0], info = c->x[1], pinfo = c->x[2];
+    if (getenv("SMO_PROP_DEBUG")) { printf("coop: player info %llx:", (unsigned long long)info); for (int i = 0; i < 12; i++) printf(" %llx", (unsigned long long)((uint64_t *)(uintptr_t)info)[i]); printf("\n"); }
     if (G.body_name && G.cap_name) {                        /* the costume the player is made with */
         copy_str(g_body, sizeof g_body, gcall(c, G.body_name, pinfo, 0, 0, 0));
         copy_str(g_cap, sizeof g_cap, gcall(c, G.cap_name, pinfo, 0, 0, 0));

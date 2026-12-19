@@ -76,6 +76,7 @@ void coop_prop_make(Ctx *c, uint64_t info, int puppets) {     /* coop_player.c, 
     g_collect = 0;
     if (!P.init || !wanted()) return;
     static char pick[MAX_CAND][40]; int n = 0, log = test() || (getenv("SMO_PROP_DEBUG") && getenv("SMO_PROP_DEBUG")[0] == '1');
+    if (log) { printf("coop: prop info %llx:", (unsigned long long)info); for (int i = 0; i < 12; i++) printf(" %llx", (unsigned long long)((uint64_t *)(uintptr_t)info)[i]); printf("\n"); }
     for (int i = 0; i < g_ncand; i++) {
         float lo[3], hi[3];
         if (!box_of(c, g_cand[i].actor, lo, hi)) { if (log) printf("coop: prop? %s x%d: no box\n", g_cand[i].name, g_cand[i].n); continue; }
@@ -100,6 +101,7 @@ void coop_prop_make(Ctx *c, uint64_t info, int puppets) {     /* coop_player.c, 
             if (!a) break;
             gcall(c, P.ctor, a, (uint64_t)(uintptr_t)names[r][k], 0, 0);
             str.s = pick[k];
+            if (log) printf("coop: prop make %d %s\n", r, pick[k]);
             gcall(c, P.init, a, info, (uint64_t)(uintptr_t)&str, 0);
             gcall(c, P.no_sensors, a, 0, 0, 0);
             gcall(c, P.no_clip, a, 0, 0, 0);
@@ -255,8 +257,30 @@ static void no_throw_hook(Ctx *c, void (*original)(Ctx *c)) {   /* HackCap::isEn
     if (g_own >= 0 || g_watch) c->x[0] = 0;
 }
 
+/* The game's lists of what is drawn and moved have one place per model (or actor) name and a size fixed for each stage;
+ * it never looks whether there is room. Our own models go beyond that in a small stage such as the inside of the
+ * Odyssey and then overwrite the next list, so a full list gets a bigger array. Both kinds of list: +0x10 room, +0x14
+ * used, +0x18 the array. The array is in the stage's heap and goes with it, the old one too. */
+static void list_room(Ctx *c, void (*original)(Ctx *c)) {     /* ExecutorListActorModelDrawBase::registerActorModel, ExecutorListActorExecuteBase::registerActor */
+    uint64_t list = c->x[0];
+    int32_t *room = (int32_t *)(uintptr_t)(list + 0x10), used = room[1];
+    if (used >= room[0] && P.new_) {
+        int more = (room[0] < 8 ? 8 : room[0]) * 2;
+        uint64_t a = gcall(c, P.new_, (uint64_t)more * 8, 0, 0, 0), *at = (uint64_t *)(uintptr_t)(list + 0x18);
+        if (a) {
+            memset((void *)(uintptr_t)a, 0, (size_t)more * 8);
+            if (room[0] > 0) memcpy((void *)(uintptr_t)a, (void *)(uintptr_t)*at, (size_t)room[0] * 8);
+            if (getenv("SMO_PROP_DEBUG")) printf("coop: list %s: room for %d instead of %d\n", (const char *)(uintptr_t)*(uint64_t *)(uintptr_t)(list + 8), more, room[0]);
+            *at = a; room[0] = more;
+        }
+    }
+    original(c);
+}
+
 void coop_prop_install(void) {                                /* coop_player_install */
     P.new_ = modapi_symbol("_Znwm");
+    modapi_hook_name("_ZN2al30ExecutorListActorModelDrawBase18registerActorModelEPNS_9LiveActorE", list_room);
+    modapi_hook_name("_ZN2al28ExecutorListActorExecuteBase13registerActorEPNS_9LiveActorE", list_room);
     P.ctor = modapi_symbol("_ZN2al9LiveActorC1EPKc");
     P.init = modapi_symbol("_ZN2al24initActorWithArchiveNameEPNS_9LiveActorERKNS_13ActorInitInfoERKN4sead14SafeStringBaseIcEEPKc");
     P.alive = modapi_symbol("_ZN2al9LiveActor14makeActorAliveEv");

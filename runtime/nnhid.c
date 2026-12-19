@@ -940,7 +940,10 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
     {   static uint64_t was[8]; void coop_mode_press(uint64_t pressed);   /* coop_mode.c: another object, the next one to watch */
         if (id < 8) { if (buttons & ~was[id]) coop_mode_press(buttons & ~was[id]); was[id] = buttons; } }
     {   int coop_mode_hold(void);                             /* coop_mode.c: a seeker stands still while the others hide */
-        if (coop_mode_hold()) { buttons &= 1ull << BTN_PLUS | 1ull << BTN_MINUS; lx = ly = 0; }
+        int coop_watching(void);
+        if (coop_mode_hold()) { buttons &= 1ull << BTN_PLUS | 1ull << BTN_MINUS | (coop_watching() ? 0 : 1ull << BTN_A | 1ull << BTN_B);   /* A, B: a talk that goes on keeps them out of the Odyssey */ lx = ly = 0; }
+        int coop_world_locked(void);                          /* coop_world.c: in the Odyssey until the others are hidden: no map (it can travel) */
+        if (coop_world_locked()) buttons &= ~(1ull << BTN_MINUS);
     }
     if (lx < -STICK_MAX / 2) buttons |= 1ull << BTN_SL_LEFT;
     if (lx > STICK_MAX / 2) buttons |= 1ull << BTN_SL_RIGHT;

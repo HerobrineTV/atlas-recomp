@@ -3,9 +3,9 @@
  * The host runs the round, on the session's network thread (coop_mode_tick): it knows where everyone is (coop_player.c),
  * also while its own game loads a stage. It deals out the roles (they travel in the player list), keeps the time, sees who
  * touches whom and tells everyone what happened. The other games only show it: the line at the bottom of the picture, the
- * pop-ups, the name tags, and a seeker's Mario held while the others hide.
+ * pop-ups, the name tags, and a seeker's Mario held on the way to the Odyssey while the others hide.
  *
- *   hide and seek: hide (the seekers stand still and do not see the others) -> seek (a seeker who touches a hider finds
+ *   hide and seek: hide (the seekers wait inside the Odyssey, coop_world.c, and do not see the others) -> seek (a seeker who touches a hider finds
  *                  them; the found one seeks too) -> over: everyone found (seekers win) or the time is up (hiders win)
  *   prop hunt:     the same, but the hiders are objects of the kingdom (coop_prop.c), and only Cappy thrown at one finds
  *                  them. The round begins once everyone is in a stage made with the objects (else all go there first)
@@ -89,7 +89,7 @@ static void show_event(const EventMsg *e, int mode) {
         if (mode == COOP_MODE_TAG) {
             if (e->a == me) { snprintf(t, sizeof t, "You are it!"); snprintf(d, sizeof d, "Touch someone to pass it on"); }
             else { snprintf(t, sizeof t, "%s is it!", an); snprintf(d, sizeof d, "Do not let them touch you"); }
-        } else if (role == COOP_ROLE_SEEKER) { snprintf(t, sizeof t, "You seek!"); snprintf(d, sizeof d, "The others hide for %u seconds", e->seconds); }
+        } else if (role == COOP_ROLE_SEEKER) { snprintf(t, sizeof t, "You seek!"); snprintf(d, sizeof d, "Wait in the Odyssey for %u seconds", e->seconds); }
         else { snprintf(t, sizeof t, "Hide!"); snprintf(d, sizeof d, prop ? "You have %u seconds. Y: another object" : "You have %u seconds. A captured enemy is a good disguise", e->seconds); }
         break;
     case EV_GO:
@@ -180,8 +180,10 @@ void coop_mode_hit(uint64_t who) {                           /* coop_player.c, g
     if (coop_is_host()) hit(net_self(), who);
     else { CoopPlayer h; if (coop_players(&h, 1) == 1) coop_send(h.id, MSG_HIT, &who, sizeof who, 1); }
 }
-/* nnhid.c: a seeker stands still while the others hide (the camera, the pause menu and the map work), so does who watches */
-int coop_mode_hold(void) { if (coop_watching()) return 1; return g_inited && g_phase == COOP_ROUND_HIDE && coop_active() && coop_player_playing(250) && coop_role_of(net_self()) == COOP_ROLE_SEEKER; }
+/* nnhid.c: a seeker on the way to the Odyssey stands still (inside they can walk; the camera, the pause menu and the map work), so does who watches */
+int coop_mode_waits(void) { return g_inited && g_phase == COOP_ROUND_HIDE && coop_active() && coop_role_of(net_self()) == COOP_ROLE_SEEKER; }
+int coop_mode_hiding(void) { return g_inited && g_phase == COOP_ROUND_HIDE && coop_active() && coop_role_of(net_self()) == COOP_ROLE_HIDER; }
+int coop_mode_hold(void) { if (coop_watching()) return 1; if (coop_world_inside()) return 0; return g_inited && g_phase == COOP_ROUND_HIDE && coop_active() && coop_player_playing(250) && coop_role_of(net_self()) == COOP_ROLE_SEEKER; }
 
 /* ---- the host's round */
 static void set_phase(int ph, uint32_t ms) {
@@ -213,8 +215,9 @@ static int *past(uint64_t id) {
     g_past[f].id = id; g_past[f].seeks = 0;
     return &g_past[f].seeks;
 }
-static int pick(const CoopPlayer *p, const int *here, int n, int not_role) {   /* someone who plays, who had the turn least often */
-    int least = 1 << 30, k = 0, c[COOP_MAX_PLAYERS];
+static int pick_of(const CoopPlayer *p, const int *here_all, int n, int not_role, int wish) {   /* someone who plays, who had the turn least often */
+    int least = 1 << 30, k = 0, c[COOP_MAX_PLAYERS], here[COOP_MAX_PLAYERS];
+    for (int i = 0; i < n; i++) here[i] = here_all[i] && (wish < 0 || p[i].wish == (uint32_t)wish);
     for (int i = 0; i < n; i++) if (here[i] && p[i].role != not_role && *past(p[i].id) < least) least = *past(p[i].id);
     for (int i = 0; i < n; i++) if (here[i] && p[i].role != not_role && *past(p[i].id) == least) c[k++] = i;
     if (!k) return -1;
@@ -224,6 +227,12 @@ static int pick(const CoopPlayer *p, const int *here, int n, int not_role) {   /
     if (t && t[0]) for (int j = 0; j < n; j++) if (here[j] && p[j].role != not_role && p[j].index == atoi(t)) i = j;
     (*past(p[i].id))++;
     return i;
+}
+static int pick(const CoopPlayer *p, const int *here, int n, int not_role) {
+    if (!coop_settings()->hns_roles) return pick_of(p, here, n, not_role, -1);
+    int i = pick_of(p, here, n, not_role, COOP_WISH_SEEK);  /* who wants to, then who does not mind, then anyone */
+    if (i < 0) i = pick_of(p, here, n, not_role, COOP_WISH_ANY);
+    return i < 0 ? pick_of(p, here, n, not_role, COOP_WISH_HIDE) : i;
 }
 static void finish(int why, uint32_t hidden, uint64_t a) {
     set_phase(COOP_ROUND_RESULT, RESULT_MS);

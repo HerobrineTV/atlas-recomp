@@ -79,8 +79,10 @@ typedef struct {
     uint8_t  hns_found;          /* a found hider: 0 seeks too, 1 watches the ones still hidden */
     uint8_t  hns_count_up;       /* 0: the time runs down, then the hiders win; 1: it runs up until the last one is found, who wins */
     uint8_t  hns_roles;          /* 1: each player may say which role they want (CoopPlayer.wish) */
-    uint8_t  reserved[20];
+    uint8_t  hns_rerolls;        /* prop hunt: how often a hider may take another object in a round, COOP_REROLLS_ANY = no limit */
+    uint8_t  reserved[19];
 } CoopSettings;
+#define COOP_REROLLS_ANY 255
 
 typedef struct {
     uint64_t id;                 /* Steam id, or a random id over UDP */
@@ -142,6 +144,8 @@ int  coop_mode_tag(int role);                /* a name tag: 0 none, 1 the name, 
 int  coop_mode_unseen(void);                 /* this player does not see the others now */
 int  coop_mode_hold(void);                   /* this player stands still now */
 int  coop_mode_waits(void);                  /* this player seeks and waits in the Odyssey until the others are hidden */
+int  coop_mode_hint(char *out, size_t cap);  /* a second line above coop_mode_line: the button for another object */
+void coop_mode_reroll(void);                 /* nnhid.c: that button was pressed */
 int  coop_mode_hiding(void);                 /* this player hides now (the Odyssey is the seekers') */
 int  coop_world_inside(void);                /* this player is inside the Odyssey */
 void coop_set_wish(uint32_t wish);           /* the role this player wants */
@@ -158,8 +162,10 @@ int  coop_watching(void);                    /* attached to one of the hidden pl
 int  coop_watch_name(char *out, size_t cap);
 void coop_watch_next(void);
 /* coop_world.c: everyone to a kingdom (host, any thread) */
-#define COOP_WORLDS 17
+#define COOP_WORLDS 64                       /* at most; the game's own list says how many there are (mods add some) */
+int  coop_world_count(void);
 void coop_warp_all(int world);
+void coop_warp_home(void);                   /* everyone to the kingdom the host is in, its stage made anew */
 int  coop_warp_waiting(void);                /* this game still has to go */
 const char *coop_world_name(int world);      /* "Cap Kingdom" ... */
 int  coop_world_open(int world);             /* unlocked in the save played */

@@ -61,6 +61,11 @@ public partial class MainWindow
         {
             Nav("settings", id);
             await Shot($"{i++}-settings-{id}");
+            if (id == "controls")                              // a long page: its end too
+            {
+                foreach (var v in Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(this)) if (v is ScrollViewer sv) sv.ScrollToEnd();
+                await Shot("settings-controls-end", 900);
+            }
         }
         await SetupDialog(true); await Shot($"{i++}-setup-dialog");
         UpdateDialog(System.Text.Json.Nodes.JsonNode.Parse("{\"latest\":\"0.6.1\",\"current\":\"0.6.0\",\"notes\":\"- Example: a note of the release\"}")!);

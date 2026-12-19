@@ -155,13 +155,14 @@ static void defaults(void) {
     g_set.max_players = COOP_MAX_PLAYERS;
     g_set.hns_hide_seconds = 60;
     g_set.hns_round_seconds = 600;
-    g_set.hns_seekers = 1;
+    g_set.hns_seekers = 1; g_set.hns_rerolls = 3;
     const char *e = getenv("SMO_COOP_MODE");               /* tests: the mode of a game hosted by SMO_COOP, and its times */
     for (int i = 0; e && i < COOP_MODE_COUNT; i++) if (!_stricmp(e, mode_names[i])) g_set.mode = (uint8_t)i;
     if ((e = getenv("SMO_COOP_HIDE")) && e[0]) g_set.hns_hide_seconds = (uint16_t)atoi(e);
     if ((e = getenv("SMO_COOP_TIME")) && e[0]) g_set.hns_round_seconds = (uint16_t)atoi(e);
     if ((e = getenv("SMO_COOP_TIMER"))) g_set.hns_count_up = !_stricmp(e, "up");
     if ((e = getenv("SMO_COOP_FOUND"))) g_set.hns_found = !_stricmp(e, "watch");
+    if ((e = getenv("SMO_COOP_REROLLS"))) g_set.hns_rerolls = (uint8_t)(atoi(e) < 0 || atoi(e) > 254 ? COOP_REROLLS_ANY : atoi(e));
     if ((e = getenv("SMO_COOP_ROLES"))) g_set.hns_roles = e[0] == '1';
 }
 int coop_follow(void) { return coop_mode_rounds(g_set.mode) ? 1 : g_set.mode == COOP_MODE_FREEROAM ? 0 : g_set.follow_host_world; }
@@ -239,7 +240,7 @@ int coop_change_settings(const CoopSettings *s) {
     EnterCriticalSection(&g_cs);
     g_set.mode = (uint8_t)mode; g_set.hns_hide_seconds = s->hns_hide_seconds; g_set.hns_round_seconds = s->hns_round_seconds;
     g_set.hns_seekers = s->hns_seekers < 1 ? 1 : s->hns_seekers;
-    g_set.hns_found = s->hns_found; g_set.hns_count_up = s->hns_count_up; g_set.hns_roles = s->hns_roles; g_set.follow_host_world = s->follow_host_world;
+    g_set.hns_found = s->hns_found; g_set.hns_count_up = s->hns_count_up; g_set.hns_roles = s->hns_roles; g_set.hns_rerolls = s->hns_rerolls; g_set.follow_host_world = s->follow_host_world;
     if (g_state == ST_HOSTING) send_settings();
     LeaveCriticalSection(&g_cs);
     return 1;
@@ -534,6 +535,7 @@ static void usage(void) {
            "coop:   coop round <hide s> <round s> [seekers]   [host] its times (0 = no limit)\n"
            "coop:   coop round up|down|seek|watch    [host] the time runs up or down; found players seek too or watch\n"
            "coop:   coop round roles on|off          [host] everyone may choose their role\n"
+           "coop:   coop round rerolls <n>|any       [host] prop hunt: how often a hider may take another object\n"
            "coop:   coop role any|hide|seek          the role you want, when the host allows it\n"
            "coop:   coop warp <number>               [host] everyone to a kingdom (without a number: the list)\n");
 }
@@ -602,8 +604,9 @@ void coop_command(const char *args) {
         else if (sscanf(rest, "%d %d %d", &h, &r, &k) >= 2 && h >= 0 && h <= 3600 && r >= 0 && r <= 36000) { s.hns_hide_seconds = (uint16_t)h; s.hns_round_seconds = (uint16_t)r; s.hns_seekers = (uint8_t)k; coop_change_settings(&s); }
         else if (!_stricmp(rest, "up") || !_stricmp(rest, "down")) { s.hns_count_up = !_stricmp(rest, "up"); coop_change_settings(&s); }
         else if (!_stricmp(rest, "seek") || !_stricmp(rest, "watch")) { s.hns_found = !_stricmp(rest, "watch"); coop_change_settings(&s); }
+        else if (!_strnicmp(rest, "rerolls ", 8)) { int v = atoi(rest + 8); s.hns_rerolls = (uint8_t)(!_stricmp(rest + 8, "any") || v < 0 || v > 254 ? COOP_REROLLS_ANY : v); coop_change_settings(&s); }
         else if (!_strnicmp(rest, "roles ", 6)) { s.hns_roles = !_stricmp(rest + 6, "on"); coop_change_settings(&s); }
-        else printf("coop: coop round start | stop | <seconds to hide> <round seconds, 0 = no limit> [seekers] | up | down | seek | watch | roles on|off\n");
+        else printf("coop: coop round start | stop | <seconds to hide> <round seconds, 0 = no limit> [seekers] | up | down | seek | watch | roles on|off | rerolls <n>|any\n");
         return;
     }
     if (!_stricmp(sub, "role")) {
@@ -616,7 +619,7 @@ void coop_command(const char *args) {
     if (!_stricmp(sub, "warp")) {
         int w = rest && rest[0] >= '0' && rest[0] <= '9' ? atoi(rest) : -1;
         if (!coop_is_host() || !coop_active()) { printf("coop: only the host of a running game moves everyone\n"); return; }
-        if (w < 0 || w >= COOP_WORLDS) { for (int i = 0; i < COOP_WORLDS; i++) printf("coop:   coop warp %-2d  %s%s\n", i, coop_world_name(i), coop_world_open(i) ? "" : " (not reached in this save)"); return; }
+        if (w < 0 || w >= coop_world_count()) { for (int i = 0; i < coop_world_count(); i++) printf("coop:   coop warp %-2d  %s%s\n", i, coop_world_name(i), coop_world_open(i) ? "" : " (not reached in this save)"); return; }
         coop_warp_all(w);
         return;
     }

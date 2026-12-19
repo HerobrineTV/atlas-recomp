@@ -259,7 +259,8 @@ def all_settings():
     return {'graphics': graphics, 'keyboard': kb, 'mouse': mouse, 'pad': pad,
             'players': {'player1': players.get('player1', 'auto')}, 'pads': known_pads(),
             'hotkeys': {'amiibo_menu': hot.get('amiibo_menu', 'F2'), 'amiibo_menu_pad': hot.get('amiibo_menu_pad', 'STICK_L+STICK_R'), 'debug_menu': hot.get('debug_menu', 'F1'),
-                        'keys_overlay': hot.get('keys_overlay', 'F3'), 'console': hot.get('console', 'F9')},
+                        'keys_overlay': hot.get('keys_overlay', 'F3'), 'console': hot.get('console', 'F9'),
+                        'prop_change': hot.get('prop_change', 'V'), 'prop_change_pad': hot.get('prop_change_pad', 'Y')},
             'modkeys': mod_keybinds(), 'launcher': settings()}
 
 
@@ -299,7 +300,8 @@ def set_setting(group, key, value):
     elif group in ('keyboard', 'mouse', 'pad', 'hotkeys'):
         sect = {'pad': 'general'}.get(group, group)
         allowed = {'keyboard': KEYBOARD_DEFAULTS, 'mouse': MOUSE_DEFAULTS, 'pad': PAD_DEFAULTS,
-                   'hotkeys': {'amiibo_menu': 1, 'amiibo_menu_pad': 1, 'debug_menu': 1, 'keys_overlay': 1, 'console': 1}}[group]
+                   'hotkeys': {'amiibo_menu': 1, 'amiibo_menu_pad': 1, 'debug_menu': 1, 'keys_overlay': 1, 'console': 1,
+                               'prop_change': 1, 'prop_change_pad': 1}}[group]
         if key not in allowed:
             raise ValueError('unknown setting %s' % key)
         if not re.fullmatch(r'[A-Za-z0-9_.+\- ]{0,40}', value):

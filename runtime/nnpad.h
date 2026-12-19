@@ -25,6 +25,8 @@ void nnpad_swap(int a, int b);                   /* SwapNpadAssignment */
 int  nnpad_keyboard_player(void);                /* 0..7, -1 = nobody; fixed once resolved (see controllers.ini) */
 int  nnpad_kb_vk(int idx);                       /* configured virtual key: 0..15 = Pro buttons, 16..19 = left stick left/up/right/down, 20..23 = right stick; 0 = unbound */
 int  nnpad_hotkey_vk(int which);                 /* [hotkeys]: 0 = the amiibo menu's key (virtual key, 0 = none) */
+unsigned nnpad_prop_combo(void);                 /* [hotkeys] prop_change_pad, the same way (its key: nnpad_hotkey_vk(4)) */
+const char *nnpad_pro_name(int button);          /* "A", "STICK_L" ... */
 unsigned nnpad_hotkey_combo(void);               /* [hotkeys]: Pro button bits a pad holds together to open the amiibo menu, 0 = none */
 int  nnpad_tool(int argc, char **argv);          /* --pad-test / --pad-map <n> / SMO_PAD_TEST: returns the exit code, or -1 if this is no tool request */
 

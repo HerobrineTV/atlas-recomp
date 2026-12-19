@@ -221,7 +221,10 @@ the rounds (`runtime/coop_mode.c`); the others show them: a line at the bottom o
 - **Hide and seek:** the seekers are drawn by lot. Until the hiding time is over they are inside the Odyssey, can walk
   about there but not leave it, and do not see the others; then they come out at its door. This also works in a kingdom
   where the Odyssey has not landed. A seeker finds a hider by touching them. Hiders have no name tag; a captured enemy is a good disguise.
-- **Prop hunt:** the hiders become objects of the kingdom; Y gives another one while hiding. The object has the collision
+- **Prop hunt:** the hiders become objects of the kingdom. The object is drawn by lot once the seekers are in the Odyssey; after that
+  a button gives another one, as often as the host allows (*Other objects*), until the round ends. A line at the bottom of
+  the picture shows the button and how many changes are left. The button is V on the keyboard and Y on a controller; the
+  launcher changes it (Settings, Controls; `controllers.ini`: `[hotkeys] prop_change`, `prop_change_pad`). The object has the collision
   of the real one: others bump into it and stand on it. Only Cappy thrown at it finds the player behind it. Up to 12
   objects per stage, of a fitting size, are chosen by a hash of their names, so every game has the same ones. They are made
   together with the stage: when a round starts in a stage that was loaded in another mode, everyone is taken there anew
@@ -236,6 +239,8 @@ Settings of hide and seek and prop hunt:
 - **Timer:** *down*: whoever is still hidden when the time is up wins. *Up*: the round goes on until the last hider is
   found, and who was hidden the longest wins.
 - **Found players:** *seek too*, or *watch* the ones still hidden (A: the next one).
+- **Other objects** (prop hunt): how often a hider may change the object in a round: off, 1, 2, 3 (the default), 5, 10, 20 or
+  no limit.
 - Time to hide, round length (timer down), number of seekers at the start.
 - **Choosing roles** (also in tag): *allowed* gives everyone the row *My role* on the first page of the online menu: any,
   hide or seek (tag: any, run or be it). Who wants to seek comes first, then who does not mind, then the others; among
@@ -246,10 +251,17 @@ Whoever joins during a round plays along: as a hider while the others still hide
 **Kingdoms** takes every player to a kingdom. One the host's save has not reached yet asks a second time, because
 the journey can skip parts of the story in that save.
 
+**Kingdoms added by mods** work in every mode: the list is the game's own (`SystemData/WorldList.szs`, up to 64), with the name
+from the game's messages (`WorldName_<name in the list>` in `StageMap.msbt`) or else the name in the list. Every player needs
+the mod. A home stage that is not in the list works as the place of a round too, if the host is in it. The mod has to bring
+what the game reads for each kingdom: the stage's files, its map data and picture (`ObjectData/Texture2dMap`, named as the stage)
+and `ObjectData/TextureMapLayout<name in the list>`. Two lists the game reads without a check have a fallback here: without data for
+a warp painting the painting leads nowhere, and without an entry in `ItemList` the regional coins look like the Sand Kingdom's.
+
 For tests (environment): `SMO_COOP_MODE=hideandseek|prophunt|tag|freeroam`, `SMO_COOP_ROUND=<s>` starts a round that many
 seconds after two play, `SMO_COOP_HIDE` and `SMO_COOP_TIME` (seconds), `SMO_COOP_TIMER=up`, `SMO_COOP_FOUND=watch`,
 `SMO_COOP_FIRST=<player>` the first seeker, `SMO_COOP_WARP=<s>:<kingdom>`, `SMO_COOP_STAGE=<s>:<stage>` takes
-this player alone to a stage, `SMO_COOP_ROLES=1` roles can be chosen, `SMO_COOP_WATCH=1` the seeker watches,
+this player alone to a stage, `SMO_COOP_ROLES=1` roles can be chosen, `SMO_COOP_REROLLS=<n>` changes of the object (-1: no limit), `SMO_COOP_WATCH=1` the seeker watches,
 `SMO_ONLINE_KEYS=<u d l r A B L R>` presses keys in the menu of a running game,
 `SMO_PROP_DEBUG=1` lists the objects of the stage with their sizes, `SMO_TEST_CAP=1` gives Mario Cappy in a save without.
 

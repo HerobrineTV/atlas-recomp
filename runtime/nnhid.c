@@ -750,6 +750,32 @@ static void combo_check(uint32_t id, uint64_t pad) {
     if (id < 8 && combo && (pad & combo) == combo && (was[id] & combo) != combo) { printf("nn::hid: player %u pressed the amiibo menu's buttons\n", id + 1); amiibo_menu_request(); }
     if (id < 8) was[id] = pad;
 }
+/* Prop hunt: the hider's button for another object (controllers.ini [hotkeys] prop_change: a key, prop_change_pad: buttons of
+ * a pad; 'V' in a test script). Not the game's Y: a click with the keyboard's Y would use up the changes by accident. */
+static volatile LONG g_pad_used = -1;                         /* what player 1 played with last: 1 a pad, 0 the keyboard, -1 neither yet */
+static void prop_check(uint32_t id, uint64_t pad) {
+    static int was;
+    int dbg_menu_open(void); void coop_mode_reroll(void);
+    if (id != 0) return;
+    uint64_t combo = nnpad_prop_combo();
+    int vk = nnpad_hotkey_vk(4);
+    if (pad) InterlockedExchange(&g_pad_used, 1);
+    int on = (combo && (pad & combo) == combo) || scripted('V') || script_key('V') || seq_key('V') ||
+             (vk && keyboard_ours() && !dbg_menu_open() && (GetAsyncKeyState(vk) & 0x8000) != 0);
+    if (on && !was) coop_mode_reroll();
+    was = on;
+}
+void hid_prop_key_name(char *out, size_t cap) {               /* coop_mode.c: "V" or "Y", for the line on screen */
+    void dbg_vk_name(int vk, char *out, size_t cap);
+    int vk = nnpad_hotkey_vk(4), pad = g_pad_used < 0 ? sdl_on() && nnpad_present(0) : (int)g_pad_used;
+    uint64_t combo = nnpad_prop_combo();
+    out[0] = 0;
+    if (vk && (!pad || !combo)) { dbg_vk_name(vk, out, cap); return; }
+    for (int b = 0; b < 16; b++) if (combo >> b & 1) {
+        static const char *const nice[16] = {"A", "B", "X", "Y", "LS", "RS", "L", "R", "ZL", "ZR", "+", "-", "Left", "Up", "Right", "Down"};
+        size_t n = strlen(out); snprintf(out + n, cap - n, "%s%s", n ? " + " : "", nice[b]);
+    }
+}
 static void menu_after(uint32_t id, uint64_t *buttons, int *lx, int *ly) {
     if (id < 8 && (g_menu_mask[id] || g_menu_stick[id])) {
         g_menu_mask[id] &= *buttons;
@@ -881,6 +907,7 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
     if (!player_connected(id)) return;
     uint64_t buttons = 0;
     int lx = 0, ly = 0, rx = 0, ry = 0, wired = 1;
+    uint64_t own_pad = 0;                                     /* the buttons of a real pad */
     if (!(g_x_synth == 1 && id == 0) && !(g_x_synth == 2 && id == 1) &&
         ((int)id == g_keyboard_player || (id == 0 && scripted_run()))) {    /* keyboard, and the test scripts on player 1 */
         for (size_t i = 0; i < sizeof g_keymap / sizeof g_keymap[0]; i++) if (key_for(id, g_keymap[i].vk, g_keymap[i].bit)) buttons |= 1ull << g_keymap[i].bit;
@@ -904,7 +931,7 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
                 if (id < 8) { if (on && !was[id]) smo_capture_request(); was[id] = on; }
             }
             if (devices_live()) {
-                buttons |= ps.buttons;
+                buttons |= ps.buttons; own_pad = ps.buttons;
                 if (ps.lx || ps.ly) { lx = ps.lx; ly = ps.ly; }
                 if (ps.rx || ps.ry || !rx) { rx = ps.rx; ry = ps.ry; }
                 combo_check(id, ps.buttons);
@@ -917,13 +944,15 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
             if (g->buttons & g_xmap[i].x) pad |= 1ull << (g_label_layout ? g_xmap[i].label : g_xmap[i].pos);
         if (g->lt >= 85) pad |= 1ull << BTN_ZL;
         if (g->rt >= 85) pad |= 1ull << BTN_ZR;
-        buttons |= pad;
+        buttons |= pad; own_pad = pad;
         combo_check(id, pad);
         if (g->lx || g->ly) { lx = g->lx < -STICK_MAX ? -STICK_MAX : g->lx; ly = g->ly < -STICK_MAX ? -STICK_MAX : g->ly; }
         rx = g->rx < -STICK_MAX ? -STICK_MAX : g->rx;
         ry = g->ry < -STICK_MAX ? -STICK_MAX : g->ry;
         wired = !g_x[slot].wireless;
     }
+    if (id == 0 && !own_pad && (buttons || lx || ly)) InterlockedExchange(&g_pad_used, 0);
+    prop_check(id, own_pad);
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
     if (g_press_until > GetTickCount64() && (GetTickCount64() / 120 & 1)) buttons |= 1ull << BTN_B;   /* online_resume */
     {   /* smo_online.c: X on the title screen or in the pause menu opens the online menu (a pad, the keyboard, a test) */

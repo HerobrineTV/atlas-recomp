@@ -49,6 +49,13 @@ static int g_mode;                                          /* the mode of the r
 static ULONGLONG g_ends;                                    /* 0: no limit */
 static ULONGLONG g_began;                                   /* the time runs up from here (0: it runs down) */
 static volatile LONG g_want_start, g_want_stop;
+static volatile LONG g_drawn, g_rerolls;                    /* prop hunt, this round: the object was drawn; others taken since */
+static volatile ULONGLONG g_round_at;
+static void phase_comes(int ph) {                           /* before g_phase is set: does a new round begin with it? */
+    if ((ph != COOP_ROUND_HIDE && ph != COOP_ROUND_RUN) || g_phase == COOP_ROUND_HIDE || g_phase == COOP_ROUND_RUN) return;
+    g_round_at = GetTickCount64();
+    InterlockedExchange(&g_drawn, 0); InterlockedExchange(&g_rerolls, 0);
+}
 /* the host's */
 static ULONGLONG g_told, g_safe_until, g_run_at;            /* g_run_at: when the search began */
 static struct { uint64_t by, who; } g_hits[16]; static int g_nhits;   /* under g_m */
@@ -90,7 +97,7 @@ static void show_event(const EventMsg *e, int mode) {
             if (e->a == me) { snprintf(t, sizeof t, "You are it!"); snprintf(d, sizeof d, "Touch someone to pass it on"); }
             else { snprintf(t, sizeof t, "%s is it!", an); snprintf(d, sizeof d, "Do not let them touch you"); }
         } else if (role == COOP_ROLE_SEEKER) { snprintf(t, sizeof t, "You seek!"); snprintf(d, sizeof d, "Wait in the Odyssey for %u seconds", e->seconds); }
-        else { snprintf(t, sizeof t, "Hide!"); snprintf(d, sizeof d, prop ? "You have %u seconds. Y: another object" : "You have %u seconds. A captured enemy is a good disguise", e->seconds); }
+        else { snprintf(t, sizeof t, "Hide!"); snprintf(d, sizeof d, prop ? "You have %u seconds as an object" : "You have %u seconds. A captured enemy is a good disguise", e->seconds); }
         break;
     case EV_GO:
         snprintf(t, sizeof t, role == COOP_ROLE_SEEKER ? "Go and find them!" : "The seekers are on their way!");
@@ -152,6 +159,43 @@ int coop_mode_line(char *out, size_t cap) {
     snprintf(out, cap, "%s%s", ui_tr(en, tb, sizeof tb), ph == COOP_ROUND_RESULT ? "" : tm);
     return 1;
 }
+/* Prop hunt: the object is drawn once, when the seekers are in the Odyssey (or after 12 s without them), so none of them
+ * sees it; then the hider may take another one with a button of their own ([hotkeys] prop_change, prop_change_pad), as
+ * often as the host's setting says, until the round ends. */
+static int seekers_away(void) {
+    if (g_drawn) return 1;
+    if (g_phase != COOP_ROUND_HIDE) { InterlockedExchange(&g_drawn, 1); return 1; }
+    CoopPlayer p[COOP_MAX_PLAYERS]; int n = coop_players(p, COOP_MAX_PLAYERS), out = 0;
+    for (int i = 0; i < n; i++) {
+        CoopWhere w;
+        if (p[i].role == COOP_ROLE_SEEKER && coop_player_where(p[i].id, &w) && strcmp(w.stage, "HomeShipInsideStage")) out++;
+    }
+    if (out && GetTickCount64() - g_round_at < 12000) return 0;
+    InterlockedExchange(&g_drawn, 1);
+    return 1;
+}
+static int hides_as_prop(void) { return g_inited && (g_phase == COOP_ROUND_HIDE || g_phase == COOP_ROUND_RUN) && g_mode == COOP_MODE_PROP_HUNT && coop_active() && coop_role_of(net_self()) == COOP_ROLE_HIDER; }
+int coop_mode_disguised(void) { return hides_as_prop() && seekers_away(); }
+static int rerolls_left(void) { int most = coop_settings()->hns_rerolls; return most == COOP_REROLLS_ANY ? 1 << 20 : most > g_rerolls ? most - (int)g_rerolls : 0; }
+void coop_mode_reroll(void) {
+    if (!g_inited || !hides_as_prop() || !g_drawn || coop_prop_kinds() < 2 || !coop_player_playing(300) || rerolls_left() <= 0) return;
+    InterlockedIncrement(&g_rerolls);
+    coop_prop_again();
+}
+int coop_mode_hint(char *out, size_t cap) {
+    void hid_prop_key_name(char *out, size_t cap);          /* nnhid.c: the key or the button, as the player plays now */
+    if (!g_inited || !hides_as_prop() || !coop_player_playing(2000)) return 0;
+    char key[24], en[96], tb[96]; int left = rerolls_left();
+    hid_prop_key_name(key, sizeof key);
+    if (!g_drawn) snprintf(en, sizeof en, "Your object is drawn in a moment");
+    else if (!coop_settings()->hns_rerolls || coop_prop_kinds() < 2) return 0;
+    else if (!key[0]) return 0;
+    else if (left >= 1 << 20) snprintf(en, sizeof en, "%s: another object", key);
+    else if (left) snprintf(en, sizeof en, "%s: another object   (%d left)", key, left);
+    else snprintf(en, sizeof en, "No other object in this round");
+    snprintf(out, cap, "%s", ui_tr(en, tb, sizeof tb));
+    return 1;
+}
 /* coop_player.c: the name tag of a player: 0 = none, 1 = the name, 2 = "it" in front of it */
 int coop_mode_tag(int role) {
     if (!g_inited || !g_phase || g_phase == COOP_ROUND_RESULT) return 1;
@@ -160,13 +204,11 @@ int coop_mode_tag(int role) {
 }
 /* coop_player.c: the others are not shown to a seeker while they hide */
 int coop_mode_unseen(void) { return g_inited && g_phase == COOP_ROUND_HIDE && coop_active() && coop_role_of(net_self()) == COOP_ROLE_SEEKER; }
-int coop_mode_disguised(void) { return g_inited && (g_phase == COOP_ROUND_HIDE || g_phase == COOP_ROUND_RUN) && g_mode == COOP_MODE_PROP_HUNT && coop_active() && coop_role_of(net_self()) == COOP_ROLE_HIDER; }
 int coop_mode_watch_test(void) { static int t = -1; if (t < 0) t = getenv("SMO_COOP_WATCH") && getenv("SMO_COOP_WATCH")[0] == '1'; return t; }   /* TEST AID: the seeker watches (two players are enough) */
 int coop_mode_watches(void) {
     if (coop_mode_watch_test() && g_phase == COOP_ROUND_RUN && coop_role_of(net_self()) == COOP_ROLE_SEEKER) return 1;
     return g_inited && g_phase == COOP_ROUND_RUN && coop_mode_hides(g_mode) && coop_settings()->hns_found && coop_active() && coop_role_of(net_self()) == COOP_ROLE_SPECTATOR; }
 void coop_mode_press(uint64_t pressed) {
-    if ((pressed & 8) && g_phase == COOP_ROUND_HIDE && coop_mode_disguised()) coop_prop_again();
     if ((pressed & 1) && coop_watching()) coop_watch_next();
 }
 static void hit(uint64_t by, uint64_t who) {
@@ -191,6 +233,7 @@ static void set_phase(int ph, uint32_t ms) {
     int up = ph == COOP_ROUND_RUN && coop_mode_hides(coop_settings()->mode) && coop_settings()->hns_count_up;
     g_mode = coop_settings()->mode; g_ends = ms == NO_LIMIT || up ? 0 : GetTickCount64() + ms; g_began = up ? GetTickCount64() : 0;
     g_nhits = 0;
+    phase_comes(ph);
     InterlockedExchange(&g_phase, ph);
     LeaveCriticalSection(&g_m);
     g_told = 0;                                             /* told to everyone with this tick */
@@ -276,7 +319,7 @@ static void host_tick(void) {
                 memset(g_gather_id, 0, sizeof g_gather_id);
                 for (int i = 0; i < n; i++) { g_gather_id[i] = here[i] ? p[i].id : 0; g_gather_made[i] = (uint8_t)w[i].made; }
                 g_gather = now; start = 0;
-                coop_warp_all(coop_world_here() >= 0 ? coop_world_here() : 0);
+                coop_warp_home();
                 tell(EV_GATHER, 0, 0, 0, 0);
             }
         }
@@ -386,6 +429,7 @@ static void on_mode(uint64_t from, int type, const uint8_t *d, uint32_t size) { 
         if (m.phase > COOP_ROUND_RESULT) return;
         EnterCriticalSection(&g_m);
         g_mode = m.mode; g_ends = m.left_ms == NO_LIMIT || m.up ? 0 : GetTickCount64() + m.left_ms; g_began = m.up ? GetTickCount64() - m.left_ms : 0;
+        phase_comes(m.phase);
         InterlockedExchange(&g_phase, m.phase);
         LeaveCriticalSection(&g_m);
     } else if (type == MSG_EVENT && size >= sizeof(EventMsg)) {

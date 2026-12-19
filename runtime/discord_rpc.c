@@ -21,12 +21,6 @@ static char g_id[32];
 static HANDLE g_pipe = INVALID_HANDLE_VALUE;
 static long long g_start;
 
-static const char *const k_kingdoms[] = {   /* GameDataFunction::getCurrentWorldId: the world list's order */
-    "Cap Kingdom", "Cascade Kingdom", "Sand Kingdom", "Lake Kingdom", "Wooded Kingdom", "Cloud Kingdom", "Lost Kingdom",
-    "Metro Kingdom", "Snow Kingdom", "Seaside Kingdom", "Luncheon Kingdom", "Ruined Kingdom", "Bowser's Kingdom",
-    "Moon Kingdom", "Mushroom Kingdom", "Dark Side", "Darker Side",
-};
-
 void discord_set_place(int world, const char *stage) {
     (void)stage;
     if (!g_id[0]) return;
@@ -92,7 +86,7 @@ static void send_activity(void) {
         max = coop_settings()->max_players;
         if (max < n) max = n;
     }
-    const char *place = world >= 0 && world < (int)(sizeof k_kingdoms / sizeof k_kingdoms[0]) ? k_kingdoms[world] : "In the menus";
+    const char *place = world >= 0 ? coop_world_name(world) : "In the menus";
     int mode = coop_settings()->mode;
     const char *what = !online ? "Playing solo" : mode == COOP_MODE_HIDE_AND_SEEK ? "Playing hide and seek" : mode == COOP_MODE_PROP_HUNT ? "Playing prop hunt" : mode == COOP_MODE_TAG ? "Playing tag"
                      : mode == COOP_MODE_FREEROAM ? "Free roam with friends" : host ? "Hosting co-op" : "Playing co-op";

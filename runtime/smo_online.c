@@ -80,7 +80,7 @@ static int assets(void) {
 enum { PG_GAMES, PG_HOST, PG_SESSION };
 enum { R_ACTION, R_HEAD, R_GAME, R_OPTION, R_INFO };
 enum { ACT_HOST = 1, ACT_REFRESH, ACT_OPEN, ACT_BACK, ACT_INVITE, ACT_LEAVE, ACT_CLOSE, OPT_LOBBY, OPT_PASSWORD, OPT_PLAYERS, OPT_MODE, OPT_FOLLOW,
-       ACT_START, ACT_STOP, OPT_HIDE, OPT_ROUND, OPT_SEEKERS, OPT_TIMER, OPT_FOUND, OPT_ROLES, OPT_WISH, ACT_WARP = 100 /* + the kingdom */ };
+       ACT_START, ACT_STOP, OPT_HIDE, OPT_ROUND, OPT_SEEKERS, OPT_TIMER, OPT_FOUND, OPT_ROLES, OPT_WISH, OPT_REROLLS, ACT_WARP = 100 /* + the kingdom */ };
 enum { TAB_PLAYERS, TAB_MODE, TAB_WORLDS, TABS };
 typedef struct { int kind, id, game, dim; char text[96], value[64]; } Row;
 static struct {
@@ -93,7 +93,7 @@ static struct {
     char password[32];
     char sig[4096];                                       /* what was drawn last: redrawn when it changes */
 } O = {.page = PG_GAMES, .lobby = COOP_LOBBY_FRIENDS, .players = 4, .sure = -1,
-     .set = {.mode = COOP_MODE_COOP, .follow_host_world = 1, .hns_hide_seconds = 60, .hns_round_seconds = 600, .hns_seekers = 1}};
+     .set = {.mode = COOP_MODE_COOP, .follow_host_world = 1, .hns_hide_seconds = 60, .hns_round_seconds = 600, .hns_seekers = 1, .hns_rerolls = 3}};
 static volatile LONG g_request;
 static ULONGLONG g_resume;                                 /* the pause menu is closed until then (a round starts) */
 
@@ -127,6 +127,10 @@ static void mode_rows(const CoopSettings *s) {
     if (!r) {} else if (!round) snprintf(r->value, 64, "no limit"); else if (round % 60) snprintf(r->value, 64, "%d s", round); else snprintf(r->value, 64, "%d min", round / 60);
     snprintf(add(R_OPTION, OPT_ROLES, "Choosing roles")->value, 64, "%s", s->hns_roles ? "allowed" : "off");
     if (!hides) return;
+    if (s->mode == COOP_MODE_PROP_HUNT) {
+        Row *o = add(R_OPTION, OPT_REROLLS, "Other objects");
+        if (s->hns_rerolls == COOP_REROLLS_ANY) snprintf(o->value, 64, "no limit"); else if (!s->hns_rerolls) snprintf(o->value, 64, "off"); else snprintf(o->value, 64, "%d", s->hns_rerolls);
+    }
     snprintf(add(R_OPTION, OPT_FOUND, "Found players")->value, 64, "%s", s->hns_found ? "watch" : "seek too");
     snprintf(add(R_OPTION, OPT_SEEKERS, "Seekers at the start")->value, 64, "%d", s->hns_seekers);
 }
@@ -183,7 +187,7 @@ static void build_rows(void) {
         CoopPlayer pl[COOP_MAX_PLAYERS];
         int np = coop_players(pl, COOP_MAX_PLAYERS), round = coop_round_phase(), running = round == COOP_ROUND_HIDE || round == COOP_ROUND_RUN;
         if (O.tab == TAB_WORLDS && st == 2) {
-            for (int i = 0; i < COOP_WORLDS; i++) {
+            for (int i = 0; i < coop_world_count(); i++) {
                 Row *r = add(R_ACTION, ACT_WARP + i, coop_world_name(i));
                 r->dim = !coop_world_open(i);
                 if (i == coop_world_here()) snprintf(r->value, sizeof r->value, "here");
@@ -357,6 +361,7 @@ static void draw(void) {
     else if (c && c->id == OPT_TIMER) { snprintf(l1, sizeof l1, "Timer"); snprintf(l2, sizeof l2, "down: hidden until the end wins"); snprintf(l3, sizeof l3, "up: until all are found, who hid"); snprintf(l4, sizeof l4, "the longest wins"); }
     else if (c && c->id == OPT_FOUND) { snprintf(l1, sizeof l1, "Found players"); snprintf(l2, sizeof l2, "seek too: they join the seekers"); snprintf(l3, sizeof l3, "watch: they follow the ones"); snprintf(l4, sizeof l4, "still hidden"); }
     else if (c && c->id == OPT_ROUND) { snprintf(l1, sizeof l1, "Length of a round"); snprintf(l2, sizeof l2, "When the time is up, the round"); snprintf(l3, sizeof l3, "is decided"); }
+    else if (c && c->id == OPT_REROLLS) { snprintf(l1, sizeof l1, "Other objects"); snprintf(l2, sizeof l2, "How often a hider may change"); snprintf(l3, sizeof l3, "their object in a round, with"); snprintf(l4, sizeof l4, "the button shown on screen"); }
     else if (c && c->id == OPT_ROLES) { snprintf(l1, sizeof l1, "Choosing roles"); snprintf(l2, sizeof l2, "allowed: everyone says in the"); snprintf(l3, sizeof l3, "menu which role they want"); }
     else if (c && c->id == OPT_WISH) { snprintf(l1, sizeof l1, "My role"); snprintf(l2, sizeof l2, "For the next rounds. If too"); snprintf(l3, sizeof l3, "many want the same role, it"); snprintf(l4, sizeof l4, "is drawn by lot"); }
     else if (c && c->id == OPT_SEEKERS) { snprintf(l1, sizeof l1, "Seekers at the start"); snprintf(l2, sizeof l2, "Drawn by lot, each player"); snprintf(l3, sizeof l3, "gets a turn"); }
@@ -395,13 +400,14 @@ static void change(const Row *r, int dir) {               /* left / right on an 
         for (int i = 0; i < np; i++) if (pl[i].id == net_self()) coop_set_wish((pl[i].wish + 3 + (uint32_t)dir) % 3);
         break; }
     case OPT_PLAYERS: O.players += dir; if (O.players < 2) O.players = COOP_MAX_PLAYERS; if (O.players > COOP_MAX_PLAYERS) O.players = 2; break;
-    case OPT_MODE: case OPT_HIDE: case OPT_ROUND: case OPT_SEEKERS: case OPT_TIMER: case OPT_FOUND: case OPT_ROLES: case OPT_FOLLOW: {
+    case OPT_MODE: case OPT_HIDE: case OPT_ROUND: case OPT_SEEKERS: case OPT_TIMER: case OPT_FOUND: case OPT_ROLES: case OPT_REROLLS: case OPT_FOLLOW: {
         const CoopSettings *s = coop_settings(); int live = O.page == PG_SESSION;
         CoopSettings n = live ? *s : O.set;
         if (r->id == OPT_HIDE) n.hns_hide_seconds = (uint16_t)step(k_hide, 8, n.hns_hide_seconds, dir);
         else if (r->id == OPT_ROUND) n.hns_round_seconds = (uint16_t)step(k_round, 8, n.hns_round_seconds, dir);
         else if (r->id == OPT_TIMER) n.hns_count_up = !n.hns_count_up;
         else if (r->id == OPT_FOUND) n.hns_found = !n.hns_found;
+        else if (r->id == OPT_REROLLS) { static const int k[] = {0, 1, 2, 3, 5, 10, 20, COOP_REROLLS_ANY}; n.hns_rerolls = (uint8_t)step(k, 8, n.hns_rerolls, dir); }
         else if (r->id == OPT_ROLES) n.hns_roles = !n.hns_roles;
         else if (r->id == OPT_FOLLOW) n.follow_host_world = !n.follow_host_world;
         else if (r->id == OPT_SEEKERS) { int most = (live ? s->max_players : O.players) - 1, seek = n.hns_seekers + dir; n.hns_seekers = (uint8_t)(seek < 1 ? most : seek > most ? 1 : seek); }

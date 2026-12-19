@@ -297,6 +297,11 @@ public partial class MainWindow
                 Row("amiibo menu", "", Keycap("hotkeys", "amiibo_menu", KeyNice(hot.S("amiibo_menu")))),
                 Row("Key overview", "Shows every binding in the game", Keycap("hotkeys", "keys_overlay", KeyNice(hot.S("keys_overlay")))),
                 Row("Console", "Log and commands in a window of its own", Keycap("hotkeys", "console", KeyNice(hot.S("console"))))),
+            Group("Prop hunt (online)",
+                Row("Another object: key", "The hider's key; the game shows it on screen", Keycap("hotkeys", "prop_change", KeyNice(hot.S("prop_change")))),
+                Row("Another object: controller", "Names as on a Nintendo controller", SelSet("hotkeys", "prop_change_pad",
+                    ("Y", "Y"), ("X", "X"), ("L", "L"), ("R", "R"), ("ZL", "ZL"), ("ZR", "ZR"), ("UP", "D-pad up"), ("DOWN", "D-pad down"), ("LEFT", "D-pad left"), ("RIGHT", "D-pad right"),
+                    ("STICK_L", "Press left stick"), ("STICK_R", "Press right stick"), ("none", "Off")))),
         };
         if (S["modkeys"] is JsonObject mk)
             foreach (var (id, m) in mk)

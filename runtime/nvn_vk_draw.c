@@ -3747,10 +3747,11 @@ static void dbg_draw(uint32_t index) { dbg_prepare(); dbg_blit(R.cmd, index); }
  * letters (white, with a dark rim) into a picture with alpha; here they are drawn into the swapchain image with blending,
  * nothing around them. Needs smo_glslang.dll (the two small stages below) and push descriptors. */
 int coop_name_tags(char (*names)[64], float *xy, int max);
+int coop_mode_hint(char *out, size_t cap);
 int coop_mode_line(char *out, size_t cap);                     /* coop_mode.c: the running round */
 int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int win_h, int *w, int *h, int px);
 const char *title_version_line(void);                          /* debug_menu.c: the recomp's version on the title screen */
-#define NTAG 8
+#define NTAG 9
 #define TAG_MAXW 1024
 #define TAG_MAXH 128
 typedef struct { VkImage img; VMem mem; VkImageView view; VkBuffer buf; VMem bmem; char name[64]; int w, h, H, ok, px; } TagPic;
@@ -3871,11 +3872,12 @@ static VkImageView tag_swap_view_locked(uint32_t index) {
 }
 static void tags_draw(uint32_t index) {
     char nm[NTAG][64]; float xy[NTAG * 2];
-    int n = coop_name_tags(nm, xy, NTAG - 1), W = (int)V.extent.width, H = (int)V.extent.height, any = 0, vi = -1, round = -1;
+    int n = coop_name_tags(nm, xy, NTAG - 2), W = (int)V.extent.width, H = (int)V.extent.height, any = 0, vi = -1, round = -1, hint = -1;
     if (n < 0) n = 0;
     const char *ver = title_version_line();             /* the title screen: the recomp's version, bottom right, the same letters smaller */
     if (ver) { vi = n++; snprintf(nm[vi], 64, "%s", ver); }
-    else if (n < NTAG && coop_mode_line(nm[n], 64)) { round = n++; xy[round * 2] = 0.5f; xy[round * 2 + 1] = 0.985f; }   /* the round: bottom centre */
+    else if (n < NTAG && coop_mode_line(nm[n], 64)) { round = n++; xy[round * 2] = 0.5f; xy[round * 2 + 1] = 0.985f;   /* the round: bottom centre */
+        if (n < NTAG && coop_mode_hint(nm[n], 64)) { hint = n++; xy[hint * 2] = 0.5f; xy[hint * 2 + 1] = 0.925f; } }   /* above it: the button for another object */
     if (n <= 0 || !tag_pipeline()) return;
     VkImageView sv = tag_swap_view(index);
     if (!sv) return;
@@ -3898,7 +3900,7 @@ static void tags_draw(uint32_t index) {
             t->buf = vbuf_new((uint64_t)TAG_MAXW * TAG_MAXH * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &t->bmem);
             t->name[0] = 0; t->ok = -1;
         }
-        int px = i == vi ? 20 : i == round ? 44 : 30;
+        int px = i == vi ? 20 : i == round ? 44 : i == hint ? 34 : 30;
         if (strcmp(t->name, nm[i]) || t->H != H || t->px != px) {      /* a new name or window size: a new picture */
             memcpy(t->name, nm[i], 64); t->H = H; t->px = px;
             int fresh = t->ok < 0;

@@ -385,6 +385,7 @@ static void vk_name(int vk, char *out, size_t cap) {
         vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT || vk == VK_RCONTROL || vk == VK_RMENU || vk == VK_DIVIDE) l |= 1 << 24;
     if (!sc || !GetKeyNameTextA(l, out, (int)cap)) snprintf(out, cap, "0x%02x", vk);
 }
+void dbg_vk_name(int vk, char *out, size_t cap) { vk_name(vk, out, cap); }   /* nnhid.c */
 int dbg_menu_open(void) { return g_open; }
 void dbg_toggle_keys(void) { InterlockedExchange(&g_keys, !g_keys); InterlockedExchange(&g_dirty, 1); }      /* console.c */
 void dbg_set_overlay(int mode) { settings_init(); g_overlay = mode; InterlockedExchange(&g_dirty, 1); }
@@ -553,7 +554,7 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
     int compact = 0;
     {   /* the tall boxes made smaller where the window is low (their heights at k = 1, the margins with them) */
         float u = 0;
-        if (keys && !pop && !join) u = 22 + 46 + 13 * 34 + 12 + 34 + 2 * 34 + 30 + (nmod ? 12 + 34 + (float)((nmod + 1) / 2) * 34 : 0) + 22 + 28 + 28;
+        if (keys && !pop && !join) u = 22 + 46 + 13 * 34 + 12 + 34 + 3 * 34 + 30 + (nmod ? 12 + 34 + (float)((nmod + 1) / 2) * 34 : 0) + 22 + 28 + 28;
         else if (open) { int groups = 0; for (int e = 0; e < E_COUNT; e++) if (k_group[e]) groups++;
             u = 22 + 50 + 40 + 66 + 26 * (float)stats_lines() + 6 + (float)groups * 40 + (float)E_COUNT * 36 + (g_note[0] ? 32 : 0) + 40 + 22 + 28 + 28;
             if (u * k > (float)maxh) {                   /* too high: first without the graph and with closer rows (the letters stay as large) */
@@ -616,7 +617,7 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
         *x = (g_corner & 1) ? (int)(win_w - pw - m + S) : (int)(m - S); *y = (g_corner & 2) ? (int)(win_h - ph - m + S) : (int)(m - S);
     } else if (keys) {
         float ww = 700 * k, lh = 34 * k, colw = (ww - 2 * pad) / 2;
-        float wh = pad + 46 * k + 13 * lh + 12 * k + 34 * k + 2 * lh + 30 * k + (nmod ? 12 * k + 34 * k + (float)((nmod + 1) / 2) * lh : 0) + pad;
+        float wh = pad + 46 * k + 13 * lh + 12 * k + 34 * k + 3 * lh + 30 * k + (nmod ? 12 * k + 34 * k + (float)((nmod + 1) / 2) * lh : 0) + pad;
         pw = ww + 2 * S; ph = wh + 2 * S;
         if (pw > maxw) pw = (float)maxw; if (ph > maxh) ph = (float)maxh;
         if (!hud_begin((int)pw, (int)ph)) return -1;
@@ -639,10 +640,10 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
         }
         cy += 13 * lh + 12 * k;
         hud_text(x0, cy, 22 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "%s", T("Shortcuts")); cy += 34 * k;
-        {   static const char *const hl[4] = {"amiibo menu", "Debug menu", "This overview", "Console"};
-            for (int i = 0; i < 4; i++) { char kn[40]; vk_name(nnpad_hotkey_vk(i), kn, sizeof kn); float cx = x0 + (float)(i / 2) * colw, ry = cy + (float)(i % 2) * lh;
+        {   static const char *const hl[5] = {"amiibo menu", "Debug menu", "This overview", "Console", "Prop hunt: object"};
+            for (int i = 0; i < 5; i++) { char kn[40]; vk_name(nnpad_hotkey_vk(i), kn, sizeof kn); float cx = x0 + (float)(i / 3) * colw, ry = cy + (float)(i % 3) * lh;
                 hud_text(cx, ry + 6 * k, 19 * k, C_WHITE, HUD_SHADOW, "%s", T(hl[i])); key_cap(cx + colw * 0.6f, ry + 3 * k, lh - 7 * k, k, kn, colw * 0.4f - 6 * k); }
-            cy += 2 * lh; }
+            cy += 3 * lh; }
         hud_text(x0, cy + 4 * k, 18 * k, C_DIM, HUD_SHADOW, "%s", T("F11 fullscreen   F12 screenshot   Alt frees the mouse")); cy += 30 * k;
         if (nmod) {
             cy += 12 * k; hud_text(x0, cy, 22 * k, C_GOLD, HUD_TITLE | HUD_SHADOW, "%s", T("Mod buttons")); hud_text(S + ww - pad, cy + 4 * k, 17 * k, C_DIM, HUD_RIGHT | HUD_SHADOW, "%s", T("keybinds.ini, launcher: Controls")); cy += 34 * k;
@@ -883,10 +884,10 @@ static int render_locked(unsigned char *bgra, int maxw, int maxh, int win_w, int
         }
         cy = y0 + 13 * lh + (int)(8 * k);
         text(dc, pad, cy, gold, "SHORTCUTS"); cy += lh;
-        {   static const char *const hl[4] = {"amiibo menu", "Debug menu", "This overview", "Console"};
-            for (int i = 0; i < 4; i++) { char kn[40]; vk_name(nnpad_hotkey_vk(i), kn, sizeof kn); int cx = pad + (i / 2) * colw, ry = cy + (i % 2) * lh;
+        {   static const char *const hl[5] = {"amiibo menu", "Debug menu", "This overview", "Console", "Prop hunt: object"};
+            for (int i = 0; i < 5; i++) { char kn[40]; vk_name(nnpad_hotkey_vk(i), kn, sizeof kn); int cx = pad + (i / 3) * colw, ry = cy + (i % 3) * lh;
                 text(dc, cx, ry, white, "%s", hl[i]); text(dc, cx + (int)(colw * 0.58), ry, green, "%s", kn); }
-            cy += 2 * lh; }
+            cy += 3 * lh; }
         text(dc, pad, cy, dim, "F11 fullscreen   F12 screenshot   Alt frees the mouse"); cy += lh;
         if (nmod) {
             cy += (int)(6 * k); text(dc, pad, cy, gold, "MOD BUTTONS (keybinds.ini, launcher: Controls)"); cy += lh;

@@ -38,6 +38,7 @@ typedef struct {
     int hk_vk;                          /* [hotkeys] amiibo_menu: virtual key, 0 = none */
     int dbg_vk;                         /* [hotkeys] debug_menu: virtual key (PC port, default F1), 0 = none */
     int keys_vk, con_vk;                /* [hotkeys] keys_overlay (F3), console (F9): PC port */
+    int prop_vk; unsigned prop_combo;   /* [hotkeys] prop_change, prop_change_pad: prop hunt, another object */
     unsigned hk_combo;                  /* [hotkeys] amiibo_menu_pad: Pro button bits, 0 = none */
     int mouse_cam, mouse_inv;           /* [mouse] camera = on: the mouse moves the right stick of the keyboard's player; invert_y */
     float mouse_sens;                   /* [mouse] sensitivity (0.1 .. 5) */
@@ -193,6 +194,8 @@ static const char *const g_default_ini =
 "; PC port: the key overview (every binding, in the game) and the console window (log + commands)\r\n"
 "keys_overlay = F3\r\nconsole = F9\r\n"
 "amiibo_menu_pad = STICK_L+STICK_R\r\n"
+"; prop hunt (online): the hider's key and Pro Controller button(s) for another object\r\n"
+"prop_change = V\r\nprop_change_pad = Y\r\n"
 "\r\n"
 "; Per device (GUID from --pad-test). Every key is optional; what is missing falls back to [general] and the built-in default:\r\n"
 "; [device 03000000de280000ff11000000007801]\r\n"
@@ -222,7 +225,7 @@ static void cfg_defaults(Cfg *c) {
     c->mouse_cam = 1; c->mouse_sens = 1.0f; c->mouse_inv = 0;
     c->hk_vk = VK_F2;                                     /* PC port: F1 is the debug menu */
     c->dbg_vk = VK_F1;
-    c->keys_vk = VK_F3; c->con_vk = VK_F9;
+    c->keys_vk = VK_F3; c->con_vk = VK_F9; c->prop_vk = 'V'; c->prop_combo = 1u << 3;   /* Y */
     c->hk_combo = 1u << 4 | 1u << 5;                      /* STICK_L + STICK_R */
 }
 static unsigned parse_combo(char *v) {                    /* "STICK_L+STICK_R" -> Pro button bits; none / unknown names -> 0 */
@@ -336,6 +339,8 @@ static void cfg_parse(Cfg *c, char *text) {
             else if (!_stricmp(key, "debug_menu")) c->dbg_vk = parse_vk(val);
             else if (!_stricmp(key, "keys_overlay")) c->keys_vk = parse_vk(val);
             else if (!_stricmp(key, "console")) c->con_vk = parse_vk(val);
+            else if (!_stricmp(key, "prop_change")) c->prop_vk = parse_vk(val);
+            else if (!_stricmp(key, "prop_change_pad")) c->prop_combo = _stricmp(val, "none") ? parse_combo(val) : 0;
             else if (!_stricmp(key, "amiibo_menu_pad")) c->hk_combo = _stricmp(val, "none") ? parse_combo(val) : 0;
         }
     }
@@ -779,12 +784,14 @@ int nnpad_kb_vk(int idx) {
 }
 int nnpad_hotkey_vk(int which) {
     if (!g_inited) { lock(); if (!g_cfg.path[0]) { cfg_load(1); } unlock(); }
-    return which == 0 ? g_cfg.hk_vk : which == 1 ? g_cfg.dbg_vk : which == 2 ? g_cfg.keys_vk : which == 3 ? g_cfg.con_vk : 0;
+    return which == 0 ? g_cfg.hk_vk : which == 1 ? g_cfg.dbg_vk : which == 2 ? g_cfg.keys_vk : which == 3 ? g_cfg.con_vk : which == 4 ? g_cfg.prop_vk : 0;
 }
 unsigned nnpad_hotkey_combo(void) {
     if (!g_inited) { lock(); if (!g_cfg.path[0]) { cfg_load(1); } unlock(); }
     return g_cfg.hk_combo;
 }
+unsigned nnpad_prop_combo(void) { nnpad_hotkey_combo(); return g_cfg.prop_combo; }
+const char *nnpad_pro_name(int b) { return b >= 0 && b < 16 ? g_pro[b] : ""; }
 
 /* ================================================================ tools: --pad-test, --pad-map */
 static int active_sources(const Dev *d, char out[][24], int max) {

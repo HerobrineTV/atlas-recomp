@@ -22,6 +22,7 @@
 #include <windows.h>
 #include "coop.h"
 #include "coop_guest.h"
+#include "smo_ui.h"
 
 #define NMOON 1024
 #define MAX_SHINES 128
@@ -33,7 +34,7 @@ typedef struct { uint8_t bits[NMOON / 8]; } MoonsMsg;
 typedef struct { char stage[64], id[128]; } BreakMsg;
 typedef struct { int32_t delta; } CoinsMsg;
 typedef struct { char stage[64], id[128]; } CheckMsg;
-typedef struct { int32_t world; } WarpMsg;
+typedef struct { int32_t world; char stage[64]; } WarpMsg;
 #define MAX_WORLDS 64
 typedef struct { int32_t status, level, nworld; uint8_t unlocked[MAX_WORLDS]; } HomeMsg;
 #pragma pack(pop)
@@ -422,7 +423,7 @@ static void send_moons(uint64_t file, int my_world) {
 }
 
 /* ---- everyone to a kingdom: the host says where, each game goes as soon as its player moves */
-static const char *const k_home[COOP_WORLDS][2] = {               /* the world list's order */
+static const char *const k_home[17][2] = {               /* the world list's order */
     {"CapWorldHomeStage", "Cap Kingdom"}, {"WaterfallWorldHomeStage", "Cascade Kingdom"}, {"SandWorldHomeStage", "Sand Kingdom"},
     {"LakeWorldHomeStage", "Lake Kingdom"}, {"ForestWorldHomeStage", "Wooded Kingdom"}, {"CloudWorldHomeStage", "Cloud Kingdom"},
     {"ClashWorldHomeStage", "Lost Kingdom"}, {"CityWorldHomeStage", "Metro Kingdom"}, {"SnowWorldHomeStage", "Snow Kingdom"},
@@ -430,19 +431,81 @@ static const char *const k_home[COOP_WORLDS][2] = {               /* the world l
     {"SkyWorldHomeStage", "Bowser's Kingdom"}, {"MoonWorldHomeStage", "Moon Kingdom"}, {"PeachWorldHomeStage", "Mushroom Kingdom"},
     {"Special1WorldHomeStage", "Dark Side"}, {"Special2WorldHomeStage", "Darker Side"},
 };
-static volatile LONG g_warp = -1, g_open, g_here = -1;             /* g_open: a bit for each unlocked kingdom */
+/* The kingdoms are read from the game's own list (WorldList, SystemData/WorldList.szs), so the ones a mod adds are there
+ * too: the stage each begins in and its name. The game's 17 are known by their stage, whatever their place in the list; a
+ * new one has the name of its message (StageMap.msbt, WorldName_<name in the list>), else the list's. A mod can also have
+ * a home stage that is not in the list: where the game asks "is this a kingdom", a name that ends in HomeStage is one. */
+static struct { char stage[64], name[64]; } g_kd[COOP_WORLDS];     /* written once, before g_nkd says so */
+static volatile LONG g_nkd;
+static volatile char g_open[COOP_WORLDS];                          /* unlocked in the save played */
+static volatile LONG g_warp = -1, g_here = -1;
+static char g_warp_stage[64];                                      /* under g_lock */
 static DWORD g_warp_at, g_warp_try;
-const char *coop_world_name(int w) { return w >= 0 && w < COOP_WORLDS ? k_home[w][1] : "?"; }
-int coop_world_open(int w) { return w >= 0 && w < COOP_WORLDS && (g_open >> w & 1); }
+static struct { uint64_t num, stage, develop; } K;
+int coop_world_count(void) { return g_nkd ? (int)g_nkd : 17; }
+const char *coop_world_name(int w) { return w < 0 || w >= coop_world_count() ? "?" : g_nkd ? g_kd[w].name : k_home[w][1]; }
+static const char *home_stage(int w) { return w < 0 || w >= coop_world_count() ? NULL : g_nkd ? g_kd[w].stage : k_home[w][0]; }
+int coop_world_open(int w) { return w >= 0 && w < coop_world_count() && g_open[w]; }
+static int is_home(const char *stage) {
+    size_t n = strlen(stage);
+    if (n >= 9 && !strcmp(stage + n - 9, "HomeStage")) return 1;
+    for (int i = 0; i < coop_world_count(); i++) if (!strcmp(home_stage(i), stage)) return 1;
+    return 0;
+}
+static void message_name(const char *develop, char *out, size_t cap) {   /* a kingdom's name in the game's language; "" = none */
+    size_t sn = 0, mn = 0;
+    char label[96]; snprintf(label, sizeof label, "WorldName_%s", develop);
+    uint8_t *sys = ui_menu_lang_arc("MessageData/SystemMessage.szs", &sn);
+    const uint8_t *f = sys ? ui_sarc(sys, sn, "StageMap.msbt", &mn) : NULL;
+    UiMsbt *m = f ? ui_msbt(f, mn) : NULL;
+    const uint16_t *t = m ? ui_msbt_text(m, label) : NULL;
+    wchar_t w[64]; int n = 0;
+    for (; t && *t && n < 63; t++) {
+        if (*t == 0x0e) { if (!t[1] && !t[2] && !t[3]) break; t += 3 + t[3] / 2; continue; }   /* a tag: group, type, size in bytes */
+        if (*t == 0x0f) { t += 2; continue; }
+        w[n++] = *t < 32 ? L' ' : (wchar_t)*t;
+    }
+    w[n] = 0; out[0] = 0;
+    if (n && !WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL)) out[0] = 0;
+    ui_msbt_free(m); free(sys);
+}
+static void kingdoms_read(Ctx *c, uint64_t holder) {
+    if (g_nkd || !K.num || !K.stage || !K.develop) return;
+    int n = (int)(int32_t)gcall(c, K.num, holder, 0, 0, 0), ok = 0;
+    if (n < 1) return;
+    if (n > COOP_WORLDS) { printf("coop: %d kingdoms, %d are used\n", n, COOP_WORLDS); n = COOP_WORLDS; }
+    for (int i = 0; i < n; i++) {
+        const char *st = (const char *)(uintptr_t)gcall(c, K.stage, holder, (uint64_t)(uint32_t)i, 0, 0), *dv = (const char *)(uintptr_t)gcall(c, K.develop, holder, (uint64_t)(uint32_t)i, 0, 0);
+        snprintf(g_kd[i].stage, sizeof g_kd[i].stage, "%s", st ? st : "");
+        int own = -1; for (int k = 0; k < 17; k++) if (!strcmp(k_home[k][0], g_kd[i].stage)) own = k;
+        if (own >= 0) { snprintf(g_kd[i].name, sizeof g_kd[i].name, "%s", k_home[own][1]); ok++; continue; }
+        message_name(dv ? dv : "", g_kd[i].name, sizeof g_kd[i].name);
+        if (!g_kd[i].name[0]) snprintf(g_kd[i].name, sizeof g_kd[i].name, "%s", dv && dv[0] ? dv : g_kd[i].stage);
+        printf("coop: kingdom %d is a mod's: %s (%s)\n", i, g_kd[i].name, g_kd[i].stage);
+    }
+    InterlockedExchange(&g_nkd, n);
+    if (n != 17 || ok != 17) printf("coop: %d kingdoms, %d of them the game's\n", n, ok);
+}
 int coop_world_here(void) { return (int)g_here; }
 int coop_warp_waiting(void) { return g_warp >= 0 && GetTickCount() - g_warp_at < 60000; }
-static void warp_to(int w) { g_warp_at = GetTickCount(); g_warp_try = 0; InterlockedExchange(&g_warp, w); }
-void coop_warp_all(int w) {
-    if (w < 0 || w >= COOP_WORLDS || !coop_is_host()) return;
-    WarpMsg m = {w};
+static void warp_to(int w, const char *stage) {
+    EnterCriticalSection(&g_lock); snprintf(g_warp_stage, sizeof g_warp_stage, "%s", stage); LeaveCriticalSection(&g_lock);
+    g_warp_at = GetTickCount(); g_warp_try = 0; InterlockedExchange(&g_warp, w);
+}
+static void warp_everyone(int w, const char *stage) {
+    if (!stage || !stage[0] || !coop_is_host()) return;
+    WarpMsg m; memset(&m, 0, sizeof m); m.world = w; snprintf(m.stage, sizeof m.stage, "%s", stage);
     if (coop_active()) coop_send(0, COOP_MSG_WARP, &m, sizeof m, 1);
-    printf("coop: everyone goes to the %s\n", coop_world_name(w));
-    warp_to(w);
+    printf("coop: everyone goes to the %s (%s)\n", coop_world_name(w), stage);
+    warp_to(w, stage);
+}
+void coop_warp_all(int w) { warp_everyone(w, home_stage(w)); }
+static char g_last_home[64];                                       /* the kingdom stage this player was in last; under g_lock */
+void coop_warp_home(void) {
+    char st[64]; int w = coop_world_here();
+    EnterCriticalSection(&g_lock); snprintf(st, sizeof st, "%s", g_last_home); LeaveCriticalSection(&g_lock);
+    if (w < 0) w = 0;
+    warp_everyone(w, st[0] ? st : home_stage(w));
 }
 static void warp_tick(Ctx *c, uint64_t holder) {
     static int test = -1; static DWORD since;                      /* TEST AID: SMO_COOP_WARP=<s>:<kingdom>, s seconds after two play */
@@ -458,7 +521,8 @@ static void warp_tick(Ctx *c, uint64_t holder) {
     if (now - g_warp_at > 60000) { InterlockedExchange(&g_warp, -1); return; }
     if (g_warp_try && now - g_warp_try < 500) return;
     g_warp_try = now;
-    int w = (int)g_warp, ok = change_stage(c, holder, k_home[w][0]);
+    char st[64]; EnterCriticalSection(&g_lock); snprintf(st, sizeof st, "%s", g_warp_stage); LeaveCriticalSection(&g_lock);
+    int w = (int)g_warp, ok = change_stage(c, holder, st);
     if (ok) { InterlockedExchange(&g_warp, -1); g_warped_at = now; printf("coop: on the way to the %s\n", coop_world_name(w)); }
 }
 /* ---- hide and seek, prop hunt: the seekers wait inside the Odyssey while the others hide (its inside is a stage of its
@@ -470,14 +534,68 @@ static volatile LONG g_inside, g_locked;
 static struct { uint64_t get_trans, set_z; } D;
 int coop_world_inside(void) { return (int)g_inside; }
 int coop_world_locked(void) { return (int)g_locked; }             /* nnhid.c: no map, it can travel */
+/* A kingdom a mod adds has no entry in the game's list of the warp paintings, and the game reads the missing entry without
+ * asking (a painting in the stage, also one of a zone, ends the game). It gets an empty one: the painting leads nowhere,
+ * as before its kingdom is open. The list: GameDataHolder +0x208, its length +0x210 (read from the function's own code). */
+static void hole_info_hook(Ctx *c, void (*original)(Ctx *c)) {      /* GameDataHolder::findWorldWarpHoleInfo(world, hole, label) const */
+    static uint64_t none[0x140 / 8]; static char empty[2][8];
+    uint64_t holder = c->x[0];
+    original(c);
+    if (c->x[0]) return;
+    uint64_t list = *(uint64_t *)(uintptr_t)(holder + 0x208);
+    if (!list || *(int32_t *)(uintptr_t)(holder + 0x210) < 1) return;
+    memcpy(none, (const void *)(uintptr_t)list, 0x138);             /* the strings' vtables */
+    none[1] = (uint64_t)(uintptr_t)empty[0]; none[0xa8 / 8] = (uint64_t)(uintptr_t)empty[1];
+    *(int32_t *)&none[2] = *(int32_t *)&none[0xb0 / 8] = sizeof empty[0];
+    c->x[0] = (uint64_t)(uintptr_t)none;
+}
+/* The same for the models of a kingdom's regional coins: the functions read the missing entry of a list that is too
+ * short. They get the Sand Kingdom's (entry 2): it has all four models, the Cap Kingdom and "no kingdom" (-1) have
+ * no 2D ones. */
+static uint32_t g_coin_list_len;                                    /* GameDataHolder: where the list's length is */
+static void coin_model_hook(Ctx *c, void (*original)(Ctx *c)) {     /* GameDataHolder::getCoinCollect[2D][Empty]ArchiveName(world) const */
+    uint32_t n = *(uint32_t *)(uintptr_t)(c->x[0] + g_coin_list_len);
+    if ((int32_t)c->x[1] >= 0 && (uint32_t)c->x[1] >= n && n > 2) c->x[1] = 2;
+    original(c);
+}
+static void coin_model_install(void) {
+    static const char *const fn[4] = {"_ZNK14GameDataHolder25getCoinCollectArchiveNameEi", "_ZNK14GameDataHolder30getCoinCollectEmptyArchiveNameEi",
+                                      "_ZNK14GameDataHolder27getCoinCollect2DArchiveNameEi", "_ZNK14GameDataHolder32getCoinCollect2DEmptyArchiveNameEi"};
+    for (int k = 0; k < 4; k++) {
+        uint64_t f = modapi_symbol(fn[k]); uint32_t at = 0;
+        const uint32_t *p = (const uint32_t *)(uintptr_t)f;
+        if (!f || (p[0] & 0xfff8001fu) != 0x37f80001u) continue;    /* tbnz w1, #31: the "no kingdom" case */
+        for (int i = 1; i < 8; i++) if ((p[i] & 0xffc003ffu) == 0xb9400008u) { at = ((p[i] >> 10) & 0xfff) * 4; break; }   /* ldr w8, [x0, #at] */
+        if (!at || (g_coin_list_len && g_coin_list_len != at)) continue;
+        g_coin_list_len = at;
+        modapi_hook_name(fn[k], coin_model_hook);
+    }
+    uint64_t f = modapi_symbol("_ZNK14GameDataHolder17getShineAnimFrameEi");   /* the moon's colour: the same list (its array is 8 bytes after the length) */
+    if (f && g_coin_list_len && *(const uint32_t *)(uintptr_t)(f + 4) == (0xf9400008u | (g_coin_list_len + 8) / 8 << 10))
+        modapi_hook_name("_ZNK14GameDataHolder17getShineAnimFrameEi", coin_model_hook);
+}
+static void hole_info_install(void) {
+    uint64_t f = modapi_symbol("_ZNK14GameDataHolder21findWorldWarpHoleInfoEiiPKc");
+    int list = 0, count = 0;
+    for (int i = 0; f && i < 50; i++) {
+        uint32_t ins = *(const uint32_t *)(uintptr_t)(f + i * 4);
+        if (ins == 0xb9421288u) count = 1;                          /* ldr w8, [x20, #0x210] */
+        if (ins == 0xf9410689u) list = 1;                           /* ldr x9, [x20, #0x208] */
+    }
+    if (list && count) modapi_hook_name("_ZNK14GameDataHolder21findWorldWarpHoleInfoEiiPKc", hole_info_hook);
+}
 static void exit_hook(Ctx *c, void (*original)(Ctx *c)) {          /* GameDataFunction::findAreaAndChangeNextStage */
     if (g_locked || (coop_active() && coop_mode_waits() && g_inside)) return;
     original(c);
 }
 static void odyssey_tick(Ctx *c, uint64_t holder, int my_world, const char *my_stage) {
-    static int sent, leaving, home = -1; static DWORD tried, going;   /* going: the game took the stage change then (it may wait for a talk to end) */
+    static int sent, leaving; static char home[64]; static DWORD tried, going;   /* going: the game took the stage change then (it may wait for a talk to end) */
     int in = !strcmp(my_stage, INSIDE), wait = coop_mode_waits();
-    if (my_world >= 0 && my_world < COOP_WORLDS) home = my_world;
+    if (!in && my_stage[0]) {                                      /* where the door leads: the kingdom stage last seen (a mod's need not be in the list) */
+        if (is_home(my_stage)) snprintf(home, sizeof home, "%s", my_stage);
+        else if (home_stage(my_world)) snprintf(home, sizeof home, "%s", home_stage(my_world));
+        if (strcmp(home, g_last_home)) { EnterCriticalSection(&g_lock); snprintf(g_last_home, sizeof g_last_home, "%s", home); LeaveCriticalSection(&g_lock); }
+    } else if (!home[0] && home_stage(my_world)) snprintf(home, sizeof home, "%s", home_stage(my_world));
     InterlockedExchange(&g_inside, in); InterlockedExchange(&g_locked, in && wait);
     if (in && wait) {
         sent = 1; leaving = 0; going = 0;
@@ -496,7 +614,7 @@ static void odyssey_tick(Ctx *c, uint64_t holder, int my_world, const char *my_s
     if (g_warp >= 0 || (going && now - going < 10000) || now - tried < 300) return;
     tried = now;
     if (!in) { if (change_stage(c, holder, INSIDE)) { if (!going) printf("coop: waiting in the Odyssey\n"); sent = 1; leaving = 0; going = now; } }
-    else if (home >= 0 && change_stage_at(c, holder, k_home[home][0], "HomeEntrance")) { sent = leaving = 1; going = now; printf("coop: out of the Odyssey\n"); }
+    else if (home[0] && change_stage_at(c, holder, home, "HomeEntrance")) { sent = leaving = 1; going = now; printf("coop: out of the Odyssey\n"); }
 }
 static void follow_host(Ctx *c, uint64_t holder, int my_world, const char *my_stage) {
     if (coop_is_host()) {
@@ -513,8 +631,7 @@ static void follow_host(Ctx *c, uint64_t holder, int my_world, const char *my_st
     WorldMsg h; int fresh;
     EnterCriticalSection(&g_lock); h = g_host_world; fresh = g_host_world_fresh; LeaveCriticalSection(&g_lock);
     if (!fresh || h.world < 0 || h.world == my_world) return;
-    size_t n = strlen(h.stage);
-    if (n < 9 || strcmp(h.stage + n - 9, "HomeStage")) return;    /* the host is still on the way */
+    if (!is_home(h.stage)) return;    /* the host is still on the way */
     DWORD now = GetTickCount();
     if (g_warped_at && now - g_warped_at < 15000) return;         /* asked already: the stage is changing */
     int ok = change_stage(c, holder, h.stage);
@@ -536,9 +653,9 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
     int follow = coop_follow();
     InterlockedExchange(&g_here, my_world);
     if (F.unlock && g_frame % 60 == 1) {
-        uint64_t pd = *(uint64_t *)(uintptr_t)(file + HOME_DATA); LONG open = 0;
-        for (int i = 0; pd && i < COOP_WORLDS; i++) if (gcall(c, F.is_unlock, pd, (uint64_t)(uint32_t)i, 0, 0) & 1) open |= 1 << i;
-        InterlockedExchange(&g_open, open);
+        uint64_t pd = *(uint64_t *)(uintptr_t)(file + HOME_DATA);
+        kingdoms_read(c, holder);
+        for (int i = 0; pd && i < coop_world_count(); i++) g_open[i] = (char)(gcall(c, F.is_unlock, pd, (uint64_t)(uint32_t)i, 0, 0) & 1);
     }
     warp_tick(c, holder);
     odyssey_tick(c, holder, my_world, my_stage ? my_stage : "");
@@ -653,7 +770,7 @@ void coop_world_message(uint64_t from, int type, const uint8_t *data, uint32_t s
     if (!g_ready) return;
     if (type == COOP_MSG_WARP && size >= sizeof(WarpMsg)) {
         CoopPlayer h; WarpMsg m; memcpy(&m, data, sizeof m);
-        if (!coop_is_host() && coop_players(&h, 1) == 1 && h.id == from && m.world >= 0 && m.world < COOP_WORLDS) warp_to(m.world);
+        if (!coop_is_host() && coop_players(&h, 1) == 1 && h.id == from && m.world >= 0 && m.world < COOP_WORLDS) { m.stage[63] = 0; if (m.stage[0]) warp_to(m.world, m.stage); }
     } else if (type == COOP_MSG_MOON && size >= sizeof(MoonMsg)) {
         EnterCriticalSection(&g_lock);
         if (g_nin < 256) memcpy(&g_in[g_nin++], data, sizeof(MoonMsg));
@@ -701,9 +818,13 @@ void coop_world_install(void) {
     F.change_ctor = modapi_symbol("_ZN15ChangeStageInfoC1EPK14GameDataHolderPKcS4_biNS_15SubScenarioTypeE");
     F.change = modapi_symbol("_ZN16GameDataFunction18tryChangeNextStageE20GameDataHolderWriterPK15ChangeStageInfo");
     F.add_coin = modapi_symbol("_ZN12GameDataFile7addCoinEi");
+    K.num = modapi_symbol("_ZN16GameDataFunction11getWorldNumE22GameDataHolderAccessor");
+    K.stage = modapi_symbol("_ZN16GameDataFunction16getMainStageNameE22GameDataHolderAccessori");
+    K.develop = modapi_symbol("_ZN16GameDataFunction19getWorldDevelopNameE22GameDataHolderAccessori");
     D.get_trans = modapi_symbol("_ZN2al8getTransEPKNS_9LiveActorE");
     D.set_z = modapi_symbol("_ZN2al9setTransZEPNS_9LiveActorEf");
     if (!D.set_z) D.get_trans = 0;
+    hole_info_install(); coin_model_install();
     modapi_hook_name("_ZN16GameDataFunction26findAreaAndChangeNextStageE20GameDataHolderWriterPKN2al9LiveActorEPKN4sead7Vector3IfEE", exit_hook);
     if (F.add_coin) {                                        /* ldr w9, [x0, #count]: the count's place in this version */
         uint32_t ins = *(const uint32_t *)(uintptr_t)F.add_coin;

@@ -608,12 +608,16 @@ static int hud_picture(unsigned char *bgra, int maxw, int maxh, int win_w, int w
     } else if (hint) {
         float px = 22 * k, hh = 50 * k;
         if (!hud_begin(8, 8)) return -1;
-        float tw = hud_text_width(g_hint, px, HUD_TITLE);
+        char ht[96]; snprintf(ht, sizeof ht, "%s", g_hint); char *ic = strchr(ht, 1);      /* \\1F4 at the end: that key's picture */
+        if (ic) *ic = 0;
+        float tw = hud_text_width(ht, px, HUD_TITLE), ks = px * 1.45f;
+        if (ic) tw += ks;
         pw = tw + hh + 2 * S; ph = hh + 2 * S;
         if (pw > maxw) pw = (float)maxw;
         if (!hud_begin((int)pw, (int)ph)) return -1;
         hud_pill(S, S, pw - 2 * S, hh, 0x0c0c18b4u);
-        hud_text(S + hh * 0.5f, S + (hh - px * 1.25f) * 0.5f, px, C_WHITE, HUD_TITLE | HUD_SHADOW, "%s", g_hint);
+        hud_text(S + hh * 0.5f, S + (hh - px * 1.25f) * 0.5f, px, C_WHITE, HUD_TITLE | HUD_SHADOW, "%s", ht);
+        if (ic && !hud_keycap(S + hh * 0.5f + tw - ks, S + (hh - ks) * 0.5f, ks, VK_F4)) hud_text(S + hh * 0.5f + tw - ks, S + (hh - px * 1.25f) * 0.5f, px, C_WHITE, HUD_TITLE | HUD_SHADOW, "F4");
         *x = (g_corner & 1) ? (int)(win_w - pw - m + S) : (int)(m - S); *y = (g_corner & 2) ? (int)(win_h - ph - m + S) : (int)(m - S);
     } else if (keys) {
         float ww = 700 * k, lh = 34 * k, colw = (ww - 2 * pad) / 2;
@@ -794,7 +798,7 @@ static int render_locked(unsigned char *bgra, int maxw, int maxh, int win_w, int
     if (demo_is("menu")) open = 1;
     if (demo_is("keys")) keys = 1;
     if (demo_is("perf")) mode = 2;
-    if (hud_demo()) dbg_hint(demo_is("hint") ? "ONLINE GAMES   F4 / X" : NULL);
+    if (hud_demo()) { void online_hint(int shown); online_hint(demo_is("hint")); }
     if (demo_is("join")) {
         join = 1; float t = (float)(GetTickCount64() % 9000) / 9000.0f;
         snprintf(jh, sizeof jh, "Joining Player 1's game"); snprintf(j1, sizeof j1, t < 0.3f ? "Connecting ..." : "Receiving the host's save");
@@ -848,7 +852,8 @@ static int render_locked(unsigned char *bgra, int maxw, int maxh, int win_w, int
     COLORREF fpsc = g_fps >= 57 ? green : g_fps >= 45 ? gold : red;
     int cy = pad;
     if (hint) {
-        textu(dc, pad + (int)(8 * k), cy, white, g_hint);
+        char ht[96]; snprintf(ht, sizeof ht, "%s", g_hint); for (char *q = ht; *q; q++) if (*q == 1) *q = ' ';
+        textu(dc, pad + (int)(8 * k), cy, white, ht);
     } else if (join) {
         HFONT fh = heading_font((int)(fs * 1.6));
         int tx = pad + (int)(10 * k), bw = pw - 2 * tx, bh = (int)(14 * k);
@@ -966,6 +971,7 @@ static void tag_mask(HDC dc, const WCHAR *wt, int n, int x, int y, int pw, int p
 }
 int tag_render(const char *utf8, unsigned char *bgra, int maxw, int maxh, int win_h, int *w, int *h, int px) {   /* px: letter height at 1080 lines */
     if (hud_tag(utf8, bgra, maxw, maxh, win_h, w, h, px)) return 1;     /* the game's own title letters (smo_hud.c) */
+    char plain[256]; { int n = 0; for (const char *p = utf8; *p && n < 255; p++) if ((unsigned char)*p > 3) plain[n++] = *p; plain[n] = 0; utf8 = plain; }   /* without hud_tag's marks */
     double k = win_h / 1080.0; if (k < 0.6) k = 0.6; if (k > 2.5) k = 2.5;
     int fs = (int)(px * k), rim = (int)(3 * k) > 1 ? (int)(3 * k) : 2, pad = rim + (int)(4 * k);
     WCHAR wt[64];

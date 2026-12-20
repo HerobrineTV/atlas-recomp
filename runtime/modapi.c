@@ -160,8 +160,26 @@ static uint8_t *alloc_near(const void *where) {
         }
     return NULL;
 }
-/* Points every call rel32 (E8) / jmp rel32 (E9) whose target is `from`, inside the functions of the module's unwind
- * table, at `to`. Returns how many. */
+/* Points every call rel32 (E8) / jmp rel32 (E9) whose target is `from`, in the module's code, at `to`. Returns how
+ * many. */
+static int retarget_range(uint8_t *b, uint8_t *e, const uint8_t *from, const uint8_t *to) {
+    int n = 0;
+    for (uint8_t *q = b; q + 5 <= e; q++) {
+        if (q[0] != 0xE8 && q[0] != 0xE9) continue;
+        int32_t rel; memcpy(&rel, q + 1, 4);
+        if (q + 5 + rel != from) continue;
+        int64_t nrel = to - (q + 5);
+        if (nrel != (int32_t)nrel) continue;
+        DWORD old;
+        if (!VirtualProtect(q + 1, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
+        int32_t r32 = (int32_t)nrel; memcpy(q + 1, &r32, 4);
+        VirtualProtect(q + 1, 4, old, &old);
+        n++;
+    }
+    return n;
+}
+/* The exception directory lists the functions with a stack frame. A small one that only sets a register and jumps on
+ * (GameDataFunction::addCoinCollect -> GameDataFile::addCoinCollect) is not in it: it lies in the gap before the next. */
 static int retarget_calls(const uint8_t *from, const uint8_t *to) {
     HMODULE m = NULL;
     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)from, &m) || !m) return 0;
@@ -170,20 +188,18 @@ static int retarget_calls(const uint8_t *from, const uint8_t *to) {
     IMAGE_DATA_DIRECTORY ex = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
     RUNTIME_FUNCTION *rf = (RUNTIME_FUNCTION *)(img + ex.VirtualAddress);
     int nrf = (int)(ex.Size / sizeof *rf), n = 0;
-    for (int i = 0; i < nrf; i++) {
-        uint8_t *b = img + rf[i].BeginAddress, *e = img + rf[i].EndAddress;
-        for (uint8_t *q = b; q + 5 <= e; q++) {
-            if (q[0] != 0xE8 && q[0] != 0xE9) continue;
-            int32_t rel; memcpy(&rel, q + 1, 4);
-            if (q + 5 + rel != from) continue;
-            int64_t nrel = to - (q + 5);
-            if (nrel != (int32_t)nrel) continue;
-            DWORD old;
-            if (!VirtualProtect(q + 1, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
-            int32_t r32 = (int32_t)nrel; memcpy(q + 1, &r32, 4);
-            VirtualProtect(q + 1, 4, old, &old);
-            n++;
+    IMAGE_SECTION_HEADER *sc = IMAGE_FIRST_SECTION(nt);
+    for (int k = 0; k < nt->FileHeader.NumberOfSections; k++) {
+        if (!(sc[k].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        uint32_t at = sc[k].VirtualAddress, end = at + sc[k].Misc.VirtualSize;
+        for (int i = 0; i < nrf; i++) {                     /* sorted by address */
+            uint32_t b = rf[i].BeginAddress, e = rf[i].EndAddress;
+            if (b < sc[k].VirtualAddress || b >= end) continue;
+            if (b > at) n += retarget_range(img + at, img + b, from, to);
+            n += retarget_range(img + b, img + e, from, to);
+            if (e > at) at = e;
         }
+        if (at < end) n += retarget_range(img + at, img + end, from, to);
     }
     FlushInstructionCache(GetCurrentProcess(), NULL, 0);
     return n;

@@ -69,6 +69,8 @@ int  coop_prop_own(Ctx *c, uint64_t player, const float *pos, const float *quat,
 int  coop_watch_tick(Ctx *c, uint64_t player);
 /* coop_world.c */
 void coop_world_install(void);
+extern uint64_t g_coop_scene;
+void coop_world_pick_offline(Ctx *c, const char *my_stage);
 void coop_world_scene_begin(void);                  /* StageScene::init */
 void coop_world_tick(Ctx *c, const char *my_stage); /* every frame, from the player's movement, online */
 int coop_world_current(Ctx *c);                     /* the kingdom the player is in (-1 unknown): for discord_rpc.c */

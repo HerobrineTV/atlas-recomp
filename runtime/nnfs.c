@@ -183,8 +183,9 @@ static void join(char *out, const char *root, const char *rel) { if (rel[0]) snp
 /* The host path that currently holds `rel` in the mount's view; returns 0 when it does not exist in the view. */
 /* PC port: the button prompts with the keyboard's keys (tools/port/keyfont.py; the launcher sets SMO_KEYFONT to the
  * folder that holds LocalizedData\<lang>\LayoutData\FontData.szs with the keycaps). SMO_PROMPTS: keyboard, controller or
- * auto (the default: the keycaps when the keyboard is player 1 and no controller is). Decided once, when the game first
- * opens its fonts at start; the game keeps them for the whole run. */
+ * auto (the default: what the player uses, exchanged while playing: prompts.c; without its file prompts.bin the keycaps when
+ * the keyboard is player 1 and no controller is, decided once, when the game first opens its fonts). */
+int prompts_live(void);
 int nnpad_keyboard_player(void), nnpad_present(int player);
 static int keyfont_path(const char *rel, char *out) {
     static int on = -1;
@@ -195,8 +196,8 @@ static int keyfont_path(const char *rel, char *out) {
         const char *mode = getenv("SMO_PROMPTS");
         if (mode && !_stricmp(mode, "keyboard")) on = 1;
         else if (mode && !_stricmp(mode, "controller")) on = 0;
-        else on = nnpad_keyboard_player() == 0 && !nnpad_present(0);
-        printf("nnfs: button prompts: %s (SMO_PROMPTS=%s)\n", on ? "keyboard keys" : "controller buttons", mode && mode[0] ? mode : "auto");
+        else on = prompts_live() || (nnpad_keyboard_player() == 0 && !nnpad_present(0));
+        printf("nnfs: button prompts: %s (SMO_PROMPTS=%s)\n", on ? prompts_live() ? "as the player plays" : "keyboard keys" : "controller buttons", mode && mode[0] ? mode : "auto");
     }
     if (!on) return 0;
     join(out, dir, rel);

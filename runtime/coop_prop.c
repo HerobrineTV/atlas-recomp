@@ -30,7 +30,7 @@ static int g_ncand, g_collect, g_making;
 static struct { char name[40]; float lo[3], hi[3]; int measured; } g_kind[KINDS];
 static int g_nkind, g_rows;
 static uint64_t g_model[COOP_MAX_PLAYERS][KINDS];
-static struct { int shown, solid; float pos[3]; } g_row[COOP_MAX_PLAYERS];   /* shown: kind + 1 */
+static struct { int shown, solid, loose; float pos[3]; } g_row[COOP_MAX_PLAYERS];   /* shown: kind + 1 */
 static volatile LONG g_kinds_now, g_rows_now, g_gen, g_again, g_next;         /* read by other threads */
 static int g_own = -1;                                       /* the own object */
 static int g_hidden;                                         /* Mario is hidden by us */
@@ -41,6 +41,12 @@ int coop_prop_kinds(void) { return (int)g_kinds_now; }
 int coop_prop_room(void) { return (int)g_rows_now; }
 int coop_prop_stage(void) { return (int)(g_gen & 0xff); }
 void coop_prop_again(void) { InterlockedExchange(&g_again, 1); }
+static char g_take[40]; static volatile LONG g_take_on;       /* the object of before, after coming back into a round */
+void coop_prop_take(const char *name) {
+    InterlockedExchange(&g_take_on, 0);
+    snprintf(g_take, sizeof g_take, "%s", name);
+    if (name[0]) InterlockedExchange(&g_take_on, 1);
+}
 void coop_watch_next(void) { InterlockedExchange(&g_next, 1); }
 
 /* ---- the stage's objects */
@@ -144,6 +150,12 @@ static void put(Ctx *c, int r, int k, const float *pos, const float *quat, int s
         if (test() || getenv("SMO_PROP_DEBUG")) printf("coop: prop %s: box %.0f %.0f %.0f .. %.0f %.0f %.0f\n", g_kind[k].name, g_kind[k].lo[0], g_kind[k].lo[1], g_kind[k].lo[2], g_kind[k].hi[0], g_kind[k].hi[1], g_kind[k].hi[2]);
     }
     if (g_kind[k].lo[1] > 5 || g_kind[k].lo[1] < -20) at[1] -= g_kind[k].lo[1];   /* it stands on the ground */
+    if (g_row[r].shown) {                                    /* a jump (back after a crash, a warp): not solid on the way, it would take along whoever stands at it */
+        float dx = at[0] - g_row[r].pos[0], dy = at[1] - g_row[r].pos[1], dz = at[2] - g_row[r].pos[2];
+        if (dx * dx + dy * dy + dz * dz > 300.0f * 300.0f) put_away(c, r);
+    }
+    if (!g_row[r].shown) g_row[r].loose = 30;
+    if (g_row[r].loose > 0) { g_row[r].loose--; solid = 0; }
     memcpy(g_row[r].pos, at, 12);
     gcall(c, P.set_trans, a, (uint64_t)(uintptr_t)at, 0, 0);
     gcall(c, P.set_quat, a, (uint64_t)(uintptr_t)q, 0, 0);
@@ -198,7 +210,12 @@ int coop_prop_own(Ctx *c, uint64_t player, const float *pos, const float *quat, 
     name[0] = 0;
     if (!on) { if (g_own >= 0) { put_away(c, OWN); g_own = -1; if (!coop_watching()) mario(c, player, 0); } return 0; }
     int again = InterlockedExchange(&g_again, 0);
-    if (g_own < 0 || again) {
+    int take = -1;
+    if (g_take_on) for (int i = 0; i < g_nkind; i++) if (!strcmp(g_kind[i].name, g_take)) take = i;
+    if (take >= 0) {
+        InterlockedExchange(&g_take_on, 0); g_own = take;
+        printf("coop: you are again: %s\n", g_kind[g_own].name);
+    } else if (g_own < 0 || again) {
         int was = g_own;
         LARGE_INTEGER t; QueryPerformanceCounter(&t);
         uint32_t x = (uint32_t)(t.QuadPart ^ t.QuadPart >> 13) * 2654435761u;

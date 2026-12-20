@@ -29,7 +29,10 @@
 typedef struct { uint32_t magic; uint16_t proto; uint16_t type; uint32_t size; uint64_t origin, dest; } Hdr;
 typedef struct { char name[COOP_NAME_MAX]; char version[64]; char password[32]; } Hello;
 typedef struct { char game[16]; char app[16]; char mods[1024]; } HelloMore;    /* after Hello (protocol 2 on) */
+typedef struct { uint64_t key, run; } HelloId;              /* after HelloMore: who this is also after a restart (userdata\\coop_id.txt), and which run */
+typedef struct { uint8_t kind; char name[COOP_NAME_MAX]; } News;   /* COOP_MSG_NEWS */
 #pragma pack(pop)
+enum { NEWS_JOINED = 1, NEWS_LEFT, NEWS_LOST, NEWS_BACK, NEWS_LEFT_FOUND, NEWS_LOST_FOUND };
 
 enum { ST_IDLE, ST_HOST_OPENING, ST_HOSTING, ST_JOINING, ST_JOINED };
 static const char *const st_name[] = {"not in a session", "opening a session", "hosting", "joining", "joined"};
@@ -41,6 +44,9 @@ static CoopSettings g_set;
 static CoopPlayer g_pl[COOP_MAX_PLAYERS];
 static int g_npl;
 static DWORD g_heard[COOP_MAX_PLAYERS], g_ping_sent;
+static HelloId g_who[COOP_MAX_PLAYERS];                     /* host: beside g_pl */
+static HelloId g_me;
+static int g_crashed;                                       /* the goodbye of a game that crashed */
 static DWORD g_host_heard;
 static HANDLE g_thread;
 static int g_udp_port = 27031;
@@ -158,9 +164,11 @@ static void defaults(void) {
     g_set.hns_seekers = 1; g_set.hns_rerolls = 3;
     const char *e = getenv("SMO_COOP_MODE");               /* tests: the mode of a game hosted by SMO_COOP, and its times */
     for (int i = 0; e && i < COOP_MODE_COUNT; i++) if (!_stricmp(e, mode_names[i])) g_set.mode = (uint8_t)i;
+    if ((e = getenv("SMO_COOP_FOLLOW")) && e[0]) g_set.follow_host_world = e[0] == '1';
     if ((e = getenv("SMO_COOP_HIDE")) && e[0]) g_set.hns_hide_seconds = (uint16_t)atoi(e);
     if ((e = getenv("SMO_COOP_TIME")) && e[0]) g_set.hns_round_seconds = (uint16_t)atoi(e);
     if ((e = getenv("SMO_COOP_TIMER"))) g_set.hns_count_up = !_stricmp(e, "up");
+    if ((e = getenv("SMO_COOP_GONE"))) g_set.hns_gone = !_stricmp(e, "found");
     if ((e = getenv("SMO_COOP_FOUND"))) g_set.hns_found = !_stricmp(e, "watch");
     if ((e = getenv("SMO_COOP_REROLLS"))) g_set.hns_rerolls = (uint8_t)(atoi(e) < 0 || atoi(e) > 254 ? COOP_REROLLS_ANY : atoi(e));
     if ((e = getenv("SMO_COOP_ROLES"))) g_set.hns_roles = e[0] == '1';
@@ -240,7 +248,7 @@ int coop_change_settings(const CoopSettings *s) {
     EnterCriticalSection(&g_cs);
     g_set.mode = (uint8_t)mode; g_set.hns_hide_seconds = s->hns_hide_seconds; g_set.hns_round_seconds = s->hns_round_seconds;
     g_set.hns_seekers = s->hns_seekers < 1 ? 1 : s->hns_seekers;
-    g_set.hns_found = s->hns_found; g_set.hns_count_up = s->hns_count_up; g_set.hns_roles = s->hns_roles; g_set.hns_rerolls = s->hns_rerolls; g_set.follow_host_world = s->follow_host_world;
+    g_set.hns_found = s->hns_found; g_set.hns_gone = s->hns_gone; g_set.hns_count_up = s->hns_count_up; g_set.hns_roles = s->hns_roles; g_set.hns_rerolls = s->hns_rerolls; g_set.follow_host_world = s->follow_host_world;
     if (g_state == ST_HOSTING) send_settings();
     LeaveCriticalSection(&g_cs);
     return 1;
@@ -253,13 +261,54 @@ static void list_players(void) {
     LeaveCriticalSection(&g_cs);
 }
 
+/* ---- who comes and goes: told to everyone */
+static void news_note(int kind, const char *name) {
+    char t[160];
+    if (kind == NEWS_JOINED) note("%s connected (player %d of %d)", name, g_npl, g_set.max_players);
+    else if (kind == NEWS_LEFT) note("%s disconnected", name);
+    else if (kind == NEWS_LOST) { snprintf(t, sizeof t, "%s lost the connection", name); note2(t, "They go on where they were when they join again"); }
+    else if (kind == NEWS_LEFT_FOUND) { snprintf(t, sizeof t, "%s disconnected", name); note2(t, "They count as found"); }
+    else if (kind == NEWS_LOST_FOUND) { snprintf(t, sizeof t, "%s lost the connection", name); note2(t, "They count as found"); }
+    else if (kind == NEWS_BACK) { snprintf(t, sizeof t, "%s is back", name); note2(t, "They go on where they were"); }
+}
+static void news(int kind, const char *name, uint64_t except) {   /* host, after send_players */
+    News m; memset(&m, 0, sizeof m); m.kind = (uint8_t)kind; snprintf(m.name, sizeof m.name, "%s", name);
+    to_all(COOP_MSG_NEWS, &m, sizeof m, 1, except, net_self());
+    news_note(kind, m.name);
+}
+static void drop(int i, int lost) {                         /* host, under g_cs: player i is gone */
+    CoopPlayer p = g_pl[i];
+    int found = coop_mode_gone(&p, g_who[i].key, lost);
+    coop_player_forget(p.id);
+    g_npl--; g_pl[i] = g_pl[g_npl]; g_heard[i] = g_heard[g_npl]; g_who[i] = g_who[g_npl];
+    send_players();
+    news(lost ? found ? NEWS_LOST_FOUND : NEWS_LOST : found ? NEWS_LEFT_FOUND : NEWS_LEFT, p.name, 0);
+}
+static void me_init(void) {                                 /* a random number of this game's folder: told to the host only */
+    const char *fs_user_root(void); char path[MAX_PATH];
+    LARGE_INTEGER q; QueryPerformanceCounter(&q);
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    uint64_t x = (uint64_t)q.QuadPart ^ ((uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime) ^ (uint64_t)GetCurrentProcessId() << 40;
+    for (int i = 0; i < 4; i++) { x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ull; x ^= x >> 27; x *= 0x94d049bb133111ebull; x ^= x >> 31; }
+    g_me.run = x | 1;
+    snprintf(path, sizeof path, "%s\\coop_id.txt", fs_user_root());
+    FILE *f = fopen(path, "r"); unsigned long long k = 0;
+    if (f) { if (fscanf(f, "%llx", &k) != 1) k = 0; fclose(f); }
+    if (!k) {
+        k = (x * 0x9e3779b97f4a7c15ull) | 1;
+        if ((f = fopen(path, "w"))) { fprintf(f, "%016llx\n", k); fclose(f); }
+    }
+    g_me.key = k;
+}
+
 /* ---- leaving */
 static void session_end(const char *why) {
     if (g_state == ST_IDLE) return;
     coop_player_forget(0);                                  /* coop_player.c: the other players' Marios go */
     if (coop_active()) {
-        if (g_state == ST_HOSTING) to_all(COOP_MSG_BYE, NULL, 0, 1, 0, net_self());
-        else raw(g_host, net_self(), 0, COOP_MSG_BYE, NULL, 0, 1);
+        uint8_t cr = (uint8_t)g_crashed;
+        if (g_state == ST_HOSTING) to_all(COOP_MSG_BYE, &cr, 1, 1, 0, net_self());
+        else raw(g_host, net_self(), 0, COOP_MSG_BYE, &cr, 1, 1);
         Sleep(50);                                          /* the goodbye leaves before the socket / lobby closes */
     }
     net_close();
@@ -316,6 +365,12 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
                 mods_diff(more.mods, g_mods, "the host", mwhy, sizeof mwhy);
                 mods_diff(g_mods, more.mods, "they", mhost, sizeof mhost);
             }
+            HelloId who; memset(&who, 0, sizeof who);
+            if (h.size >= sizeof(Hello) + sizeof(HelloMore) + sizeof who) memcpy(&who, p + sizeof(Hello) + sizeof(HelloMore), sizeof who);
+            if (who.run && !vwhy[0] && !mwhy[0] && (!g_password[0] || !strcmp(hi.password, g_password)))
+                for (int k = g_npl - 1; k > 0; k--)          /* their game of before, not missed yet: this is the same player, started again */
+                    if (g_who[k].run && g_who[k].run != who.run && (g_pl[k].id == from || (g_who[k].key == who.key && now - g_heard[k] > 3000))) drop(k, 1);
+            i = find(from);
             const char *why = vwhy[0] ? NULL : mwhy[0] ? NULL : !coop_mode_available(g_set.mode) ? "the host's game mode is not playable yet"
                             : (g_password[0] && strcmp(hi.password, g_password)) ? "wrong password"
                             : (i < 0 && g_npl >= g_set.max_players) ? "the session is full" : NULL;
@@ -333,7 +388,7 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
                 memset(&g_pl[i], 0, sizeof g_pl[i]);
                 g_pl[i].id = from;
                 uint8_t idx = 1; for (int k = 1; k < i; k++) if (g_pl[k].index >= idx) idx = (uint8_t)(g_pl[k].index + 1);
-                g_pl[i].index = idx; g_pl[i].role = COOP_ROLE_PLAYER; g_heard[i] = now;
+                g_pl[i].index = idx; g_pl[i].role = COOP_ROLE_PLAYER; g_heard[i] = now; g_who[i] = who;
             }
             const char *sn = net_peer_name(from);
             snprintf(g_pl[i].name, COOP_NAME_MAX, "%s", sn && sn[0] ? sn : hi.name);
@@ -341,8 +396,9 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
             w[0] = g_pl[i].index; memcpy(w + 1, &g_set, sizeof g_set); w[1 + sizeof g_set] = (uint8_t)g_npl;
             memcpy(w + 2 + sizeof g_set, g_pl, sizeof g_pl[0] * (size_t)g_npl);
             raw(from, net_self(), from, COOP_MSG_WELCOME, w, (uint32_t)(2 + sizeof g_set + sizeof g_pl[0] * (size_t)g_npl), 1);
-            if (fresh) { note("%s joined (player %d of %d)", g_pl[i].name, g_npl, g_set.max_players); coop_save_event(COOP_EV_PLAYER_NEW, from); }
+            int back = fresh && coop_mode_back(from, who.key);
             send_players();
+            if (fresh) { news(back ? NEWS_BACK : NEWS_JOINED, g_pl[i].name, from); coop_save_event(COOP_EV_PLAYER_NEW, from); }
         } else if (i < 0) {
         } else if (h.type == COOP_MSG_PONG && h.size >= 4) {
             uint32_t t; memcpy(&t, p, 4); g_pl[i].ping_ms = (uint16_t)(now - t > 65535 ? 65535 : now - t);
@@ -352,9 +408,7 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
             uint32_t w; memcpy(&w, p, 4);
             if (w <= COOP_WISH_SEEK) { g_pl[i].wish = w; printf("coop: %s wants %s\n", g_pl[i].name, w == COOP_WISH_SEEK ? "to seek" : w ? "to hide" : "any role"); send_players(); }
         } else if (h.type == COOP_MSG_BYE) {
-            note("%s left", g_pl[i].name);
-            g_pl[i] = g_pl[--g_npl]; g_heard[i] = g_heard[g_npl];
-            send_players();
+            drop(i, h.size && p[0]);
         } else if (h.type == COOP_MSG_CHAT) {
             char t[256]; snprintf(t, sizeof t, "%s: %.*s", g_pl[i].name, (int)(h.size < 200 ? h.size : 200), (const char *)p);
             printf("coop: %s\n", t);
@@ -392,9 +446,14 @@ static void on_msg(uint64_t from, const uint8_t *d, uint32_t n) {
             return;
         } else if (h.type == COOP_MSG_PLAYERS && h.size >= 1) {
             int k = p[0]; if (k > COOP_MAX_PLAYERS) k = COOP_MAX_PLAYERS;
-            if (h.size >= 1 + sizeof g_pl[0] * (size_t)k) { g_npl = k; memcpy(g_pl, p + 1, sizeof g_pl[0] * (size_t)k); }
+            if (h.size >= 1 + sizeof g_pl[0] * (size_t)k) {
+                for (int a = 0; a < g_npl; a++) { int in = 0; for (int b = 0; b < k; b++) { uint64_t id; memcpy(&id, p + 1 + sizeof g_pl[0] * (size_t)b + offsetof(CoopPlayer, id), 8); in |= id == g_pl[a].id; } if (!in) coop_player_forget(g_pl[a].id); }
+                g_npl = k; memcpy(g_pl, p + 1, sizeof g_pl[0] * (size_t)k); }
+        } else if (h.type == COOP_MSG_NEWS && h.size >= sizeof(News)) {
+            News m; memcpy(&m, p, sizeof m); m.name[sizeof m.name - 1] = 0;
+            news_note(m.kind, m.name);
         } else if (h.type == COOP_MSG_SETTINGS && h.size >= sizeof g_set) {
-            if (p[offsetof(CoopSettings, hns_roles)] && !g_set.hns_roles) note2("The host lets you choose your role", "In the online menu (F4)");
+            if (p[offsetof(CoopSettings, hns_roles)] && !g_set.hns_roles) note2("The host lets you choose your role", "Pause menu, Online");
             memcpy(&g_set, p, sizeof g_set);
             printf("coop: the host set: %s, %s\n", coop_mode_name(g_set.mode), travel());
         } else if (h.type == COOP_MSG_PING) {
@@ -420,11 +479,11 @@ static void send_hello(void) {
     snprintf(hi.name, sizeof hi.name, "%s", net_self_name());
     snprintf(hi.version, sizeof hi.version, "%s", g_version);
     snprintf(hi.password, sizeof hi.password, "%s", g_password);
-    uint8_t b[sizeof(Hello) + sizeof(HelloMore)]; HelloMore more; memset(&more, 0, sizeof more);
+    uint8_t b[sizeof(Hello) + sizeof(HelloMore) + sizeof(HelloId)]; HelloMore more; memset(&more, 0, sizeof more);
     snprintf(more.game, sizeof more.game, "%s", GAME_VERSION);
     snprintf(more.app, sizeof more.app, "%s", atlas_version());
     snprintf(more.mods, sizeof more.mods, "%s", g_mods);
-    memcpy(b, &hi, sizeof hi); memcpy(b + sizeof hi, &more, sizeof more);
+    memcpy(b, &hi, sizeof hi); memcpy(b + sizeof hi, &more, sizeof more); memcpy(b + sizeof hi + sizeof more, &g_me, sizeof g_me);
     raw(g_host, net_self(), g_host, COOP_MSG_HELLO, b, sizeof b, 1);
 }
 
@@ -452,7 +511,7 @@ static void on_event(int ev, uint64_t who, const char *text) {
         if (g_state == ST_HOSTING) {
             EnterCriticalSection(&g_cs);
             int i = find(who);
-            if (i > 0) { note("%s left (connection lost)", g_pl[i].name); g_pl[i] = g_pl[--g_npl]; g_heard[i] = g_heard[g_npl]; send_players(); }
+            if (i > 0) drop(i, 1);
             LeaveCriticalSection(&g_cs);
         } else if (who == g_host) session_end("the host is gone");
         break;
@@ -483,7 +542,7 @@ static DWORD WINAPI net_thread(LPVOID a) {
                 EnterCriticalSection(&g_cs);
                 to_all(COOP_MSG_PING, &now, 4, 0, 0, net_self());
                 for (int i = 1; i < g_npl; i++)
-                    if (now - g_heard[i] > 15000) { printf("coop: %s left (silent for 15 s)\n", g_pl[i].name); g_pl[i] = g_pl[g_npl - 1]; g_heard[i] = g_heard[g_npl - 1]; g_npl--; i--; send_players(); }
+                    if (now - g_heard[i] > 15000) { drop(i, 1); i--; }
                 if ((now / 1000) % 5 == 0) send_players();      /* pings for everyone's list */
                 if (net_kind() == NET_UDP && g_lobby_kind == COOP_LOBBY_LAN)
                     net_lan_beacon(net_self_name(), g_set.mode, g_npl, g_set.max_players, g_password[0] != 0, g_udp_port);
@@ -604,9 +663,10 @@ void coop_command(const char *args) {
         else if (sscanf(rest, "%d %d %d", &h, &r, &k) >= 2 && h >= 0 && h <= 3600 && r >= 0 && r <= 36000) { s.hns_hide_seconds = (uint16_t)h; s.hns_round_seconds = (uint16_t)r; s.hns_seekers = (uint8_t)k; coop_change_settings(&s); }
         else if (!_stricmp(rest, "up") || !_stricmp(rest, "down")) { s.hns_count_up = !_stricmp(rest, "up"); coop_change_settings(&s); }
         else if (!_stricmp(rest, "seek") || !_stricmp(rest, "watch")) { s.hns_found = !_stricmp(rest, "watch"); coop_change_settings(&s); }
+        else if (!_stricmp(rest, "gone hidden") || !_stricmp(rest, "gone found")) { s.hns_gone = !_stricmp(rest, "gone found"); coop_change_settings(&s); }
         else if (!_strnicmp(rest, "rerolls ", 8)) { int v = atoi(rest + 8); s.hns_rerolls = (uint8_t)(!_stricmp(rest + 8, "any") || v < 0 || v > 254 ? COOP_REROLLS_ANY : v); coop_change_settings(&s); }
         else if (!_strnicmp(rest, "roles ", 6)) { s.hns_roles = !_stricmp(rest + 6, "on"); coop_change_settings(&s); }
-        else printf("coop: coop round start | stop | <seconds to hide> <round seconds, 0 = no limit> [seekers] | up | down | seek | watch | roles on|off | rerolls <n>|any\n");
+        else printf("coop: coop round start | stop | <seconds to hide> <round seconds, 0 = no limit> [seekers] | up | down | seek | watch | gone hidden|found | roles on|off | rerolls <n>|any\n");
         return;
     }
     if (!_stricmp(sub, "role")) {
@@ -671,8 +731,9 @@ void coop_leave(void) { if (g_state != ST_IDLE) session_end(NULL); }
 int coop_invite(void) { return net_invite(); }
 
 /* hostrt.c report_and_exit, before ExitProcess: the network thread stopped, the others told (BYE), Steam shut down */
-void coop_exit(void) {
+void coop_exit(int crashed) {
     if (!g_inited) return;
+    g_crashed = crashed;
     g_run = 0;
     if (g_thread) { WaitForSingleObject(g_thread, 2000); g_thread = NULL; }
     session_end("the game closed");
@@ -682,6 +743,7 @@ void coop_init(void) {
     InitializeCriticalSection(&g_cs);
     g_inited = 1;
     defaults();
+    me_init();
     coop_mode_install();
     { void discord_init(void); discord_init(); }           /* discord_rpc.c: Rich Presence (runtime/discord_config.h) */
     uint64_t id = 1469598103934665603ull;                   /* the game version: its lifted function count and image start */

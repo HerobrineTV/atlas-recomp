@@ -252,6 +252,7 @@ static DWORD WINAPI guest_main(LPVOID arg) {
     { void engine_interp_init(void); engine_interp_init(); }                    /* engine_interp.c: SMO_ENGINE_HZ, logic gated to 60 */
     { void hid_mouse_install(void); hid_mouse_install(); }                      /* nnhid.c: the mouse camera past the stick's speed */
     { void coop_save_install(void); coop_save_install(); }                   /* coop_save.c: a co-op backup left by a crash restored; save hooks */
+    { void prompts_install(void); prompts_install(); }                          /* prompts.c: keys or controller buttons in the game's prompts */
     { void online_install(void); online_install(); }                            /* smo_online.c: the title menu's Online row */
     { void coop_player_install(void); coop_player_install(); }                  /* coop_player.c: the other players' Marios */
     { void modapi_load(void); modapi_load(); }                                  /* modapi.c: code mods (SMO_MODS), their hooks go in before the game runs */

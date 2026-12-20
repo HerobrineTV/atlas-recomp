@@ -837,13 +837,13 @@ def build_keyfont(romfs, mods=None):
     sig = sig.hexdigest()
     mark = os.path.join(out, '.signature')
     dst = os.path.join(out, 'LocalizedData', lang, 'LayoutData', 'FontData.szs')
-    if os.path.isfile(mark) and open(mark).read().strip() == sig and os.path.isfile(dst):
+    if os.path.isfile(mark) and open(mark).read().strip() == sig and os.path.isfile(dst) and all(os.path.isfile(os.path.join(out, n)) for n in ('prompts.bin', 'keycaps.bin')):
         return out
     sys.path.insert(0, os.path.join(REPO, 'tools', 'port'))
     import keyfont
     font = keyfont.load(romfs, lang)
     keyfont.apply_bindings(font, ctl)
-    keyfont.write(romfs, lang, out, font)
+    keyfont.write_pair(romfs, lang, out, font)
     with open(mark, 'w') as f:
         f.write(sig)
     return out

@@ -30,6 +30,7 @@ enum {
     COOP_MSG_BYE,                /* leaving (host: the session ends) */
     COOP_MSG_CHAT,               /* text to everyone (the host relays) */
     COOP_MSG_WISH,               /* client -> host: the role they want (uint32) */
+    COOP_MSG_NEWS,               /* host -> the others: someone connected, left, lost the connection, is back */
     COOP_MSG_SAVE_FIRST   = 0x100,   /* stage 2: the host's save file and achievements */
     COOP_MSG_PLAYER_FIRST = 0x200,   /* stage 3: each player's Mario, cap and capture */
     COOP_MSG_PLAYER_STATE = 0x200,   /*   30 a second, unreliable (also when the host passes it on) */
@@ -46,6 +47,7 @@ enum {
     COOP_MSG_CHECKPOINT,             /*   a checkpoint flag a player reached: got for all (coop_world.c), reliable */
     COOP_MSG_HOME,                   /*   the Odyssey: status, level, unlocked kingdoms (coop_world.c), reliable */
     COOP_MSG_WARP,                   /*   host: everyone to this kingdom now (coop_world.c), reliable */
+    COOP_MSG_STORY,                  /*   how far the story is in each kingdom (coop_world.c), reliable */
     COOP_MSG_MODE_FIRST   = 0x400,   /* the rounds of hide and seek and tag (coop_mode.c): phase and time, what happened */
 };
 
@@ -80,7 +82,8 @@ typedef struct {
     uint8_t  hns_count_up;       /* 0: the time runs down, then the hiders win; 1: it runs up until the last one is found, who wins */
     uint8_t  hns_roles;          /* 1: each player may say which role they want (CoopPlayer.wish) */
     uint8_t  hns_rerolls;        /* prop hunt: how often a hider may take another object in a round, COOP_REROLLS_ANY = no limit */
-    uint8_t  reserved[19];
+    uint8_t  hns_gone;           /* a hider who is gone (crash, lost connection): 0 still counts as hidden, 1 counts as found */
+    uint8_t  reserved[18];
 } CoopSettings;
 #define COOP_REROLLS_ANY 255
 
@@ -120,6 +123,7 @@ void coop_player_forget(uint64_t who);       /* someone left (0: the session end
 
 /* where a player is, as last heard (the own one too); 0 = never heard */
 typedef struct { char stage[40]; float pos[3]; int captured; uint32_t age;      /* age: ms */
+                 char prop[40];                        /* prop hunt: the object they are ("" = none) */
                  int kinds, room, made; } CoopWhere;   /* prop hunt: objects in their stage, for how many others, which stage (a counter) */
 int  coop_player_where(uint64_t id, CoopWhere *out);
 int  coop_player_playing(uint32_t ms);       /* the own player moved in a stage within the last ms (not paused, not loading) */
@@ -145,9 +149,14 @@ int  coop_mode_unseen(void);                 /* this player does not see the oth
 int  coop_mode_hold(void);                   /* this player stands still now */
 int  coop_mode_waits(void);                  /* this player seeks and waits in the Odyssey until the others are hidden */
 int  coop_mode_hint(char *out, size_t cap);  /* a second line above coop_mode_line: the button for another object */
-void coop_mode_reroll(void);                 /* nnhid.c: that button was pressed */
+int  coop_mode_reroll(void);                 /* nnhid.c: that button was pressed */
 int  coop_mode_hiding(void);                 /* this player hides now (the Odyssey is the seekers') */
 int  coop_world_inside(void);                /* this player is inside the Odyssey */
+/* someone who left or crashed and comes back goes on where they were (coop_mode.c keeps it, network thread) */
+int  coop_mode_gone(const CoopPlayer *p, uint64_t key, int lost);   /* host: lost = without a goodbye; 1 = they count as found now */
+int  coop_mode_back(uint64_t id, uint64_t key);                     /* host: they join again; 1 = they are known */
+void coop_prop_take(const char *name);       /* coop_prop.c: the object to be again ("" = none) */
+void coop_world_place(const char *stage, int world, const float *pos);   /* coop_world.c: there again, once in the game (NULL: no more) */
 void coop_set_wish(uint32_t wish);           /* the role this player wants */
 void coop_set_roles(const CoopPlayer *p, int n);          /* host: the roles of these players, told to everyone (coop.c) */
 int  coop_follow(void);                      /* everyone follows the host to another kingdom (always in rounds, never in free roam) */

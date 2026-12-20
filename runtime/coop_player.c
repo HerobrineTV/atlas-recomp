@@ -57,7 +57,7 @@ static struct {                                             /* the game's functi
     uint64_t new_, actor_ctor, init_model, alive, get_trans, get_quat, set_trans, set_quat, start_action, exist_action,
              set_frame, show, hide, no_clip, hide_hair, stage_name, hack_name, body_name, cap_name, view, proj,
              holder_ctor, reg_model, format, change_model, dither, anim_ctor, a_start, a_sub, a_end_sub, a_upper,
-             a_clear_upper, a_blend, a_rate, a_frame, a_model, a_get_frame, a_set_frame, cap_model, actor_movement, actor_calc_anim, cap_name_fn, a_get_rate, a_get_weight, get_sub, a_cap_on, a_cap_off, model_name, init_archive, no_sensors, del_effects, effect_keeper, is_alive, is_hidden, action_name, bbox;
+             a_clear_upper, a_blend, a_rate, a_frame, a_model, a_get_frame, a_set_frame, pose_tqsv, cap_model, actor_movement, actor_calc_anim, cap_name_fn, a_get_rate, a_get_weight, get_sub, a_cap_on, a_cap_off, model_name, init_archive, no_sensors, del_effects, effect_keeper, is_alive, is_hidden, action_name, bbox;
 } G;
 /* the game's data used the way PlayerActorHakoniwa::initPlayer uses it (1.0.0) */
 #define SAFESTRING_VT_SLOT 0x7101e4ebb8ULL                  /* holds sead::SafeString's vtable (+16) */
@@ -162,6 +162,7 @@ int coop_player_where(uint64_t id, CoopWhere *o) {          /* coop_mode.c, any 
     o->captured = (st.flags & ST_HACK) != 0;
     memcpy(o->pos, o->captured ? st.hack_pos : st.pos, 12);
     o->age = GetTickCount() - at;
+    memcpy(o->prop, st.prop, sizeof o->prop); o->prop[sizeof o->prop - 1] = 0;
     o->kinds = st.kinds; o->room = st.room; o->made = st.made;
     return 1;
 }
@@ -301,6 +302,17 @@ static void hack_shader_hook(Ctx *c, void (*original)(Ctx *c)) {   /* PlayerHack
     if (!m || !m[0]) return;
     for (int k = 0; k < g_nkinds; k++) if (!strcmp(g_kinds[k], m)) return;
     snprintf(g_kinds[g_nkinds++], sizeof g_kinds[0], "%s", m);
+}
+/* al::initActorSRT: some actors make their pose in their own init, not from their archive (one in the Mushroom Kingdom can be
+ * captured). A model of ours made from such an archive has none, and setting its place crashed: it gets the usual one. */
+static void actor_srt_hook(Ctx *c, void (*original)(Ctx *c)) {
+    uint64_t actor = c->x[0];
+    if (g_making && actor && G.pose_tqsv && !*(uint64_t *)(uintptr_t)(actor + 0x50)) {
+        Ctx keep; memcpy(&keep, c, sizeof keep);
+        gcall(c, G.pose_tqsv, actor, 0, 0, 0);
+        memcpy(c, &keep, sizeof keep);
+    }
+    original(c);
 }
 static void end_init_hook(Ctx *c, void (*original)(Ctx *c)) {      /* al::Scene::endInit(const ActorInitInfo&) */
     uint64_t info = c->x[1];
@@ -682,6 +694,7 @@ static void movement_hook(Ctx *c, void (*original)(Ctx *c)) {      /* PlayerActo
     {   void coop_save_drive(Ctx *c); coop_save_drive(c); }   /* coop_save.c: a save asked for (online menu, a new player) */
     PlayerState st;
     int online = coop_active();
+    if (!online && getenv("SMO_WORLD_PICK_ALONE")) coop_world_pick_offline(c, g_stage);
     if (!online && !g_test) return;
     coop_watch_tick(c, g_player);                           /* found in hide and seek: attached to one who still hides */
     read_local(c, &st);
@@ -854,6 +867,8 @@ void coop_player_install(void) {                           /* boot.c, before mod
     G.a_get_rate = modapi_symbol("_ZNK14PlayerAnimator16getAnimFrameRateEv");
     G.a_get_weight = modapi_symbol("_ZN14PlayerAnimator14getBlendWeightEi");
     G.model_name = modapi_symbol("_ZN2al12getModelNameEPKNS_9LiveActorE");
+    G.pose_tqsv = modapi_symbol("_ZN2al17initActorPoseTQSVEPNS_9LiveActorE");
+    modapi_hook_name("_ZN2al12initActorSRTEPNS_9LiveActorERKNS_13ActorInitInfoE", actor_srt_hook);
     G.init_archive = modapi_symbol("_ZN2al24initActorWithArchiveNameEPNS_9LiveActorERKNS_13ActorInitInfoERKN4sead14SafeStringBaseIcEEPKc");
     G.del_effects = modapi_symbol("_ZN2al15deleteEffectAllEPNS_16IUseEffectKeeperE");
     G.effect_keeper = modapi_symbol("_ZNK2al9LiveActor15getEffectKeeperEv");

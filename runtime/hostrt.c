@@ -544,7 +544,7 @@ void module_coverage_report(FILE *out);      /* nnro.c: script module functions 
 void (*g_exit_report_hook)(FILE *);          /* a test's own last line (nnsdk2.c eh_main_test) */
 
 void report_and_exit(int code) {
-    { void coop_exit(void); coop_exit(); }          /* coop.c: the online session closed, Steam shut down (else its DLL hangs the exit) */
+    { void coop_exit(int crashed); coop_exit(code != 0); }          /* coop.c: the online session closed, Steam shut down (else its DLL hangs the exit) */
     { void modapi_exit(void); modapi_exit(); }      /* modapi.c: the mods' on_exit callbacks */
     if (g_exit_report_hook) g_exit_report_hook(stdout);
     audit_exit_counts();

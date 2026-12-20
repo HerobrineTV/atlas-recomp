@@ -1,6 +1,7 @@
 """The Cascade Kingdom benchmark: frame rate and where the frame time goes, the same way every time.
 
     python tests/perf_cascade.py <run name> --save <save folder> [--speed 2] [--seconds 300] [--env NAME=VALUE ...]
+    python tests/perf_cascade.py <run name> --save <save folder> --stage SandWorldHomeStage --scenario 4 --seq tests/perf_kingdom.seq
     python tests/perf_cascade.py <run name> --check-only [--compare <other run name> ...]
 
 Copies the save (any save of the game; it is only read) to build/perf/<run name>_save, warped to the start of
@@ -13,6 +14,9 @@ Then it reads build/run/<run name>.log and prints, for every window of 300 frame
 nvn_perf / nvn_vk_perf / nvn_vk_gpu lines): frames per second (average and 1% low), frame time, GPU time, the render
 thread's batch replay and its draw preparation, the render thread's CPU time, and how long the game's main thread waited
 for the render thread ("wait-other": jobs it had to wait for). --compare adds other runs' averages below.
+
+--stage, --scenario and --seq measure another kingdom: tests/perf_kingdom.seq stands at the start point and turns the camera
+once around without running, which works everywhere.
 
 Phases of the sequence (frames after play began, at any speed): 300-900 standing at the start point looking at the
 waterfall (the heaviest view), 900-1740 the camera turning right, 1740-2400 running, 2400-3300 the camera turning left.
@@ -71,6 +75,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('name')
     ap.add_argument('--save', help='a save folder (the folder with File1.bin; only read)')
+    ap.add_argument('--stage', default='WaterfallWorldHomeStage')
+    ap.add_argument('--scenario', help="the kingdom's scenario (default: as in the save)")
+    ap.add_argument('--seq', default=os.path.join(REPO, 'tests', 'perf_cascade.seq'))
     ap.add_argument('--speed', default='2')
     ap.add_argument('--seconds', type=int, default=300)
     ap.add_argument('--env', action='append', default=[], help='NAME=VALUE for the game, e.g. SMO_TEXFIN_SYNC=1')
@@ -86,11 +93,11 @@ def main():
         if os.path.exists(ud):
             shutil.rmtree(ud)
         w = subprocess.run([sys.executable, os.path.join(REPO, 'tools', 'dev', 'save_warp.py'), a.save, '--out', os.path.join(ud, 'save'),
-                            '--stage', 'WaterfallWorldHomeStage', '--visited'], cwd=REPO, capture_output=True, text=True)
+                            '--stage', a.stage, '--visited'] + (['--scenario', a.scenario] if a.scenario else []), cwd=REPO, capture_output=True, text=True)
         if w.returncode:
             raise SystemExit('save_warp failed: ' + (w.stdout + w.stderr).strip()[-300:])
         cmd = [sys.executable, os.path.join(REPO, 'scripts', 'run.py'), a.name, '--exe', 'smo_native.exe', '--seconds', str(a.seconds),
-               '--seq', os.path.join(REPO, 'tests', 'perf_cascade.seq'), '--userdata', ud, '--target', T.TARGET,
+               '--seq', os.path.abspath(a.seq), '--userdata', ud, '--target', T.TARGET,
                '--env', 'SMO_VOLUME=0', '--env', 'SMO_SEQ_EXIT=1', '--env', 'SMO_SPEED=' + a.speed, '--env', 'SMO_VK_GPUTIME=1']
         for e in a.env:
             cmd += ['--env', e]

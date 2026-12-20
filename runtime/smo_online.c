@@ -80,7 +80,7 @@ static int assets(void) {
 enum { PG_GAMES, PG_HOST, PG_SESSION };
 enum { R_ACTION, R_HEAD, R_GAME, R_OPTION, R_INFO };
 enum { ACT_HOST = 1, ACT_REFRESH, ACT_OPEN, ACT_BACK, ACT_INVITE, ACT_LEAVE, ACT_CLOSE, OPT_LOBBY, OPT_PASSWORD, OPT_PLAYERS, OPT_MODE, OPT_FOLLOW,
-       ACT_START, ACT_STOP, OPT_HIDE, OPT_ROUND, OPT_SEEKERS, OPT_TIMER, OPT_FOUND, OPT_ROLES, OPT_WISH, OPT_REROLLS, ACT_WARP = 100 /* + the kingdom */ };
+       ACT_START, ACT_STOP, OPT_HIDE, OPT_ROUND, OPT_SEEKERS, OPT_TIMER, OPT_FOUND, OPT_GONE, OPT_ROLES, OPT_WISH, OPT_REROLLS, ACT_WARP = 100 /* + the kingdom */ };
 enum { TAB_PLAYERS, TAB_MODE, TAB_WORLDS, TABS };
 typedef struct { int kind, id, game, dim; char text[96], value[64]; } Row;
 static struct {
@@ -132,6 +132,7 @@ static void mode_rows(const CoopSettings *s) {
         if (s->hns_rerolls == COOP_REROLLS_ANY) snprintf(o->value, 64, "no limit"); else if (!s->hns_rerolls) snprintf(o->value, 64, "off"); else snprintf(o->value, 64, "%d", s->hns_rerolls);
     }
     snprintf(add(R_OPTION, OPT_FOUND, "Found players")->value, 64, "%s", s->hns_found ? "watch" : "seek too");
+    snprintf(add(R_OPTION, OPT_GONE, "Players who are gone")->value, 64, "%s", s->hns_gone ? "count as found" : "stay hidden");
     snprintf(add(R_OPTION, OPT_SEEKERS, "Seekers at the start")->value, 64, "%d", s->hns_seekers);
 }
 static int step(const int *list, int n, int now, int dir) {   /* the next value of a list */
@@ -250,19 +251,28 @@ static const UiFont *font_for(const uint16_t *s, float *scale) {     /* the titl
     *scale *= A.msg_per_title;
     return A.msg;
 }
+static const UiFont *dev(void) {                             /* the button pictures (the characters G_*): keys or a controller's */
+    UiFont *prompts_font(int keys); int prompts_keyboard(void);
+    UiFont *f = prompts_font(prompts_keyboard());
+    return f ? f : A.dev;
+}
+#define G_A "\xee\x83\xa0"
+#define G_X "\xee\x83\xa2"
+#define G_L "\xee\x83\xa4"
+#define G_R "\xee\x83\xa5"
 static void say(UiImage *d, UiXf xf, const char *utf8, float x, float y, float sc, uint32_t rgba, int shadow, int right) {
     uint16_t s[160]; u16(utf8, s, 160);
     const UiFont *f = font_for(s, &sc);
     UiFontInfo fi; ui_font_info(f, &fi);
     float base = y + 4.0f - (float)fi.ascent * 0.33f * sc;
-    if (right) x -= ui_text(NULL, xf, f, NULL, s, -1, 0, 0, sc, 0);
-    if (shadow) ui_menu_shadow_text(d, xf, f, NULL, s, x, base, sc, rgba);
-    else ui_text(d, xf, f, NULL, s, -1, x, base, sc, rgba);
+    if (right) x -= ui_text(NULL, xf, f, dev(), s, -1, 0, 0, sc, 0);
+    if (shadow) ui_menu_shadow_text(d, xf, f, dev(), s, x, base, sc, rgba);
+    else ui_text(d, xf, f, dev(), s, -1, x, base, sc, rgba);
 }
 static float width(const char *utf8, float sc) {
     uint16_t s[160]; u16(utf8, s, 160);
     const UiFont *f = font_for(s, &sc);
-    return ui_text(NULL, ui_xf_screen(A.bg.w, A.bg.h), f, NULL, s, -1, 0, 0, sc, 0);
+    return ui_text(NULL, ui_xf_screen(A.bg.w, A.bg.h), f, dev(), s, -1, 0, 0, sc, 0);
 }
 static void arrow(UiImage *d, UiXf lx, float x, float y, int left) {   /* the game's list arrow, pointing left or right */
     UiXf xf = ui_xf_mul(lx, ui_xf_mul(ui_xf_move(x, y), ui_xf_rotate(left ? 180.0f : 0.0f)));
@@ -286,14 +296,14 @@ static void draw(void) {
     if (O.page == PG_SESSION && tabs() > 1) {              /* L  Players  Game mode  Kingdoms  R */
         static const char *const k_tab[TABS] = {"Players", "Game mode", "Kingdoms"};
         float x = -600.0f;
-        say(d, scr, "L", x, 218.0f, A.row_scale * 0.8f, 0xf6b93bff, 1, 0); x += 34.0f;
+        say(d, scr, G_L, x, 218.0f, A.row_scale, 0xf6b93bff, 1, 0); x += width(G_L, A.row_scale) + 14.0f;
         for (int i = 0; i < tabs(); i++) {
             const char *t = tr(k_tab[i]); float w = width(t, A.row_scale);
             if (i == O.tab) ui_menu_window(d, scr, x - 4.0f, 218.0f - 22.0f, x + w + 28.0f, 218.0f + 22.0f, &A.corner, 6.0f, 0xffffffff);
             say(d, scr, t, x + 12.0f, 218.0f, A.row_scale, i == O.tab ? 0x4d4241ff : 0xffffffff, i != O.tab, 0);
             x += w + 44.0f;
         }
-        say(d, scr, "R", x, 218.0f, A.row_scale * 0.8f, 0xf6b93bff, 1, 0);
+        say(d, scr, G_R, x, 218.0f, A.row_scale, 0xf6b93bff, 1, 0);
     }
     /* the list, turned as the pause menu's */
     UiXf lx = ui_xf_mul(scr, ui_xf_mul(ui_xf_move(LIST_X, LIST_Y), ui_xf_rotate(3.0f)));
@@ -357,9 +367,10 @@ static void draw(void) {
         if (coop_world_open(c->id - ACT_WARP)) { snprintf(l2, sizeof l2, "All players go there"); }
         else {
             snprintf(l2, sizeof l2, "Not reached in this save yet:"); snprintf(l3, sizeof l3, "going there can mix up the story.");
-            snprintf(l4, sizeof l4, "%s", O.sure == c->id - ACT_WARP ? "Press A again to go" : "Press A twice to go"); } }
+            snprintf(l4, sizeof l4, "%s", O.sure == c->id - ACT_WARP ? "Press \1 again to go" : "Press \1 twice to go"); } }
     else if (c && c->id == OPT_TIMER) { snprintf(l1, sizeof l1, "Timer"); snprintf(l2, sizeof l2, "down: hidden until the end wins"); snprintf(l3, sizeof l3, "up: until all are found, who hid"); snprintf(l4, sizeof l4, "the longest wins"); }
     else if (c && c->id == OPT_FOUND) { snprintf(l1, sizeof l1, "Found players"); snprintf(l2, sizeof l2, "seek too: they join the seekers"); snprintf(l3, sizeof l3, "watch: they follow the ones"); snprintf(l4, sizeof l4, "still hidden"); }
+    else if (c && c->id == OPT_GONE) { snprintf(l1, sizeof l1, "Players who are gone"); snprintf(l2, sizeof l2, "A hider crashed or lost the"); snprintf(l3, sizeof l3, "connection: still hidden, or"); snprintf(l4, sizeof l4, "found. They can come back"); }
     else if (c && c->id == OPT_ROUND) { snprintf(l1, sizeof l1, "Length of a round"); snprintf(l2, sizeof l2, "When the time is up, the round"); snprintf(l3, sizeof l3, "is decided"); }
     else if (c && c->id == OPT_REROLLS) { snprintf(l1, sizeof l1, "Other objects"); snprintf(l2, sizeof l2, "How often a hider may change"); snprintf(l3, sizeof l3, "their object in a round, with"); snprintf(l4, sizeof l4, "the button shown on screen"); }
     else if (c && c->id == OPT_ROLES) { snprintf(l1, sizeof l1, "Choosing roles"); snprintf(l2, sizeof l2, "allowed: everyone says in the"); snprintf(l3, sizeof l3, "menu which role they want"); }
@@ -372,7 +383,9 @@ static void draw(void) {
         float ly = l5[0] ? 55.0f : 45.0f, step = l5[0] ? 40.0f : 45.0f;
         say(d, scr, tr(l2), 180.0f, ly, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
         say(d, scr, tr(l3), 180.0f, ly - step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
-        say(d, scr, tr(l4), 180.0f, ly - 2 * step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
+        char t4[160]; snprintf(t4, sizeof t4, "%s", tr(l4)); char *ab = strchr(t4, 1);   /* the button of "press A" */
+        if (ab) { char rest[160]; snprintf(rest, sizeof rest, "%s", ab + 1); snprintf(ab, sizeof t4 - (size_t)(ab - t4), G_A "%s", rest); }
+        say(d, scr, t4, 180.0f, ly - 2 * step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
         if (l5[0]) say(d, scr, tr(l5), 180.0f, ly - 3 * step, A.row_scale * 0.85f, 0x4d4241ff, 0, 0);
     }
     /* the session's last news */
@@ -381,10 +394,10 @@ static void draw(void) {
     /* the footer, as the amiibo menu's */
     ui_draw(d, scr, -640.0f, -360.0f, 640.0f, -302.0f, NULL, 0, 0, 0, 0, 0xffffffff);
     ui_draw(d, scr, -640.0f, -306.0f, 640.0f, -302.0f, NULL, 0, 0, 0, 0, 0xbaa000ff);
-    float fw = ui_text(NULL, scr, A.msg, A.dev, A.footer, -1, 0, 0, A.msg_scale, 0);
-    ui_text(d, scr, A.msg, A.dev, A.footer, -1, 578.0f - fw, -339.0f, A.msg_scale, 0xbaa000ff);
+    float fw = ui_text(NULL, scr, A.msg, dev(), A.footer, -1, 0, 0, A.msg_scale, 0);
+    ui_text(d, scr, A.msg, dev(), A.footer, -1, 578.0f - fw, -339.0f, A.msg_scale, 0xbaa000ff);
     if (O.page == PG_GAMES) {
-        uint16_t xr[32]; u16(tr("X  Refresh"), xr, 32); ui_text(d, scr, A.msg, A.dev, xr, -1, -600.0f, -339.0f, A.msg_scale, 0xbaa000ff); }
+        uint16_t xr[32]; char xt[64]; snprintf(xt, sizeof xt, G_X " %s", tr("Refresh")); u16(xt, xr, 32); ui_text(d, scr, A.msg, dev(), xr, -1, -600.0f, -339.0f, A.msg_scale, 0xbaa000ff); }
 }
 
 /* ---------------------------------------------------------------- acting */
@@ -400,13 +413,14 @@ static void change(const Row *r, int dir) {               /* left / right on an 
         for (int i = 0; i < np; i++) if (pl[i].id == net_self()) coop_set_wish((pl[i].wish + 3 + (uint32_t)dir) % 3);
         break; }
     case OPT_PLAYERS: O.players += dir; if (O.players < 2) O.players = COOP_MAX_PLAYERS; if (O.players > COOP_MAX_PLAYERS) O.players = 2; break;
-    case OPT_MODE: case OPT_HIDE: case OPT_ROUND: case OPT_SEEKERS: case OPT_TIMER: case OPT_FOUND: case OPT_ROLES: case OPT_REROLLS: case OPT_FOLLOW: {
+    case OPT_MODE: case OPT_HIDE: case OPT_ROUND: case OPT_SEEKERS: case OPT_TIMER: case OPT_FOUND: case OPT_GONE: case OPT_ROLES: case OPT_REROLLS: case OPT_FOLLOW: {
         const CoopSettings *s = coop_settings(); int live = O.page == PG_SESSION;
         CoopSettings n = live ? *s : O.set;
         if (r->id == OPT_HIDE) n.hns_hide_seconds = (uint16_t)step(k_hide, 8, n.hns_hide_seconds, dir);
         else if (r->id == OPT_ROUND) n.hns_round_seconds = (uint16_t)step(k_round, 8, n.hns_round_seconds, dir);
         else if (r->id == OPT_TIMER) n.hns_count_up = !n.hns_count_up;
         else if (r->id == OPT_FOUND) n.hns_found = !n.hns_found;
+        else if (r->id == OPT_GONE) n.hns_gone = !n.hns_gone;
         else if (r->id == OPT_REROLLS) { static const int k[] = {0, 1, 2, 3, 5, 10, 20, COOP_REROLLS_ANY}; n.hns_rerolls = (uint8_t)step(k, 8, n.hns_rerolls, dir); }
         else if (r->id == OPT_ROLES) n.hns_roles = !n.hns_roles;
         else if (r->id == OPT_FOLLOW) n.follow_host_world = !n.follow_host_world;
@@ -508,6 +522,7 @@ static void shot(const char *dir, const char *name) {
     char p[400]; snprintf(p, sizeof p, "%s\\online_menu_%s.png", dir, name);
     if (tex_write_png(p, A.frame.px, A.frame.w, A.frame.h) == 0) printf("online menu: picture saved to %s\n", p);
 }
+static volatile LONG g_want_mode;                          /* opened from the pause menu's row: the page with the settings of the game */
 void online_menu_run(void *pj) {
     InterlockedExchange(&g_request, 0);
     const char *shot_dir = getenv("SMO_ONLINE_SHOT_DIR");  /* TEST AID: two pictures, then closed */
@@ -520,6 +535,7 @@ void online_menu_run(void *pj) {
     if (coop_state() == 0) coop_browse_begin();
     O.page = coop_state() ? PG_SESSION : PG_GAMES; O.sel = 0; O.top = 0; O.sure = -1;
     if (O.tab >= tabs()) O.tab = 0;
+    if (InterlockedExchange(&g_want_mode, 0) && O.page == PG_SESSION && tabs() > 1) O.tab = 1;   /* the pause menu's row: the game mode and its settings */
     display_menu_hold(1);
     printf("online menu: open at frame %lld\n", nvn_front_frame_next());
     uint64_t prev = hid_menu_buttons();
@@ -559,6 +575,7 @@ void online_menu_run(void *pj) {
         build();
         keep_visible();
         signature(sig, sizeof sig);
+        { int prompts_keyboard(void); static int keys_was = -1; int kn = prompts_keyboard(); if (kn != keys_was) { keys_was = kn; O.sig[0] = 0; } }   /* the footer's buttons */
         int changed = strcmp(sig, O.sig) != 0;
         if (changed) { draw(); snprintf(O.sig, sizeof O.sig, "%s", sig); }
         if (shot_dir && tick == 150 && O.page == PG_SESSION) {   /* opened in a running game */
@@ -598,8 +615,16 @@ static volatile ULONGLONG g_pause_at;                       /* the pause menu of
 static int paused(void) { return g_title != 1 && GetTickCount64() - g_pause_at < 300; }   /* the title menu is a pause menu too */
 int online_title_shown(void) { return g_title == 1 || paused(); }   /* nnhid.c: X there (and in the pause menu) opens the menu */
 int online_title_screen(void) { return g_title == 1; }        /* debug_menu.c: the version line, only on the title screen */
+void online_hint(int shown) {                                /* the line in the corner, with the button that opens the menu (1: F4's keycap) */
+    int prompts_keyboard(void); char t[96];
+    static int was = -1; int now = shown ? 1 + (coop_state() != 0) * 2 + prompts_keyboard() : 0;
+    if (now == was) return;
+    was = now;
+    if (shown) snprintf(t, sizeof t, "%s   %s", tr(coop_state() ? "ONLINE GAME OPEN" : "ONLINE GAMES"), prompts_keyboard() ? "\1F4" : G_X);
+    dbg_hint(shown ? t : NULL);
+}
 void online_frame(void) {
-    static int title_was = -1;
+    { void prompts_tick(void); prompts_tick(); }            /* prompts.c: the buttons in the game's prompts */
     static uint32_t note_seen;
     static long long next_check;
     long long fr = nvn_front_frame_next();
@@ -610,7 +635,7 @@ void online_frame(void) {
         if (title && !test_opened && getenv("SMO_ONLINE_SHOT_DIR")) { test_opened = 1; online_menu_request(); }   /* TEST AID */
         int shown = title ? 1 : paused() ? 2 : 0;          /* the hint: on the title screen and in the pause menu */
         InterlockedExchange(&g_title, title);
-        if (shown != title_was) { title_was = shown; dbg_hint(shown ? (coop_state() ? "ONLINE GAME OPEN   F4 / X: online menu" : "ONLINE GAMES   F4 / X") : NULL); }
+        online_hint(shown);
     }
     {   void hid_press_back(void);                          /* nnhid.c: a round starts, everyone travels: the game must run */
         if (paused() && (coop_warp_waiting() || g_resume > GetTickCount64())) hid_press_back(); }
@@ -631,6 +656,7 @@ int modapi_hook_name(const char *name, void (*fn)(Ctx *c, void (*original)(Ctx *
 uint64_t modapi_symbol(const char *name);
 void call_guest(Ctx *c, uint64_t addr);
 static int32_t *g_stage_table;                              /* its [0] is also the title table's [5] */
+static volatile LONG g_pause_row;                          /* the pause menu of a stage has the row too */
 static volatile LONG g_after_title, g_row_shown;           /* g_row_shown: the title layout's animation shows the row */
 static uint64_t g_set_message;
 /* the row's text box holds 9 characters (its size is the game's: the layout's, or its first message's when longer) */
@@ -657,9 +683,16 @@ static void stage_first(int32_t v) {                       /* the stage table's 
     if (VirtualProtect(g_stage_table, 4, PAGE_READWRITE, &old)) { g_stage_table[0] = v; VirtualProtect(g_stage_table, 4, old, &old); }
 }
 static void menu_appear_hook(Ctx *c, void (*original)(Ctx *c)) {   /* MenuSelectParts::appear(int) */
+    uint64_t parts = c->x[0]; int row = 0;
     if (g_after_title && g_row_shown && (int)c->x[1] == 5) c->x[1] = 6;
+    else if (!g_after_title && g_pause_row && (int)c->x[1] == 5) { stage_first(0); c->x[1] = 6; row = 1; }
     else stage_first(0);                                   /* the pause menu of a stage: its own table as the game has it */
     original(c);
+    if (!row) return;
+    Ctx keep; memcpy(&keep, c, sizeof keep);
+    c->x[0] = parts; c->x[1] = 5; c->x[2] = (uint64_t)(uintptr_t)k_multiplayer;
+    call_guest(c, g_set_message);
+    memcpy(c, &keep, sizeof keep);
 }
 static void after_title_hook(Ctx *c, void (*original)(Ctx *c)) {   /* StageSceneStatePauseMenu::setAfterTitle() */
     uint64_t self = c->x[0];
@@ -706,7 +739,7 @@ static int set_keys(uint8_t *tag, uint32_t tag_len, const char *magic, float v) 
     }
     return 1;
 }
-static uint8_t *title_anim_with_row(const uint8_t *src, uint32_t size, uint32_t *out_size) {
+static uint8_t *title_anim_with_row(const uint8_t *src, uint32_t size, const char *row, uint32_t *out_size) {   /* row: the hidden pane that is shown */
     if (size < 0x14 || memcmp(src, "FLAN", 4) || le32(src + 12) != size) return NULL;
     uint32_t pai = le16(src + 6);
     while (pai + 8 <= size && memcmp(src + pai, "pai1", 4)) { uint32_t n = le32(src + pai + 4); if (!n) return NULL; pai += n; }
@@ -714,7 +747,7 @@ static uint8_t *title_anim_with_row(const uint8_t *src, uint32_t size, uint32_t 
     const uint8_t *P = src + pai; uint32_t S = le32(P + 4), table = le32(P + 16); uint16_t n = le16(P + 14);
     if (pai + S > size || table + 4u * n > S) return NULL;
     uint32_t e4, l4, e5, l5;
-    int i4 = anim_entry(P, S, "ParList04", &e4, &l4), i5 = anim_entry(P, S, "ParList05", &e5, &l5);
+    int i4 = anim_entry(P, S, row, &e4, &l4), i5 = anim_entry(P, S, "ParList05", &e5, &l5);
     if (i4 < 0 || i5 < 0 || P[e4 + 28] != 1 || P[e5 + 28] != 1) return NULL;
     uint32_t vis_at = le32(P + e4 + 32), pos_at = le32(P + e5 + 32);       /* each entry's single tag */
     if (vis_at < 36 || vis_at >= l4 || pos_at < 36 || pos_at >= l5) return NULL;
@@ -751,16 +784,28 @@ static uint8_t *title_anim_with_row(const uint8_t *src, uint32_t size, uint32_t 
     *out_size = size + grow;
     return out;
 }
+static int g_decide_new;                                    /* the pause menu's row can be there: its table and its decision are ours */
 static void find_anim_hook(Ctx *c, void (*original)(Ctx *c)) {   /* eui::LayoutEx::GetAnimResourceData(name): a layout's animation */
     const char *name = (const char *)(uintptr_t)c->x[1];
     original(c);
+    if (c->x[0] && name && !strcmp(name, "SelectPause") && g_decide_new) {   /* the stage's: row 2 (the title's New Game) below Options */
+        static const uint8_t *from, *no; static uint8_t *with;
+        const uint8_t *p = (const uint8_t *)(uintptr_t)c->x[0]; uint32_t size;
+        if (p != from && p != no) {
+            uint8_t *a = memcmp(p, "FLAN", 4) ? NULL : title_anim_with_row(p, le32(p + 12), "ParList02", &size);
+            if (a) { from = p; with = a; } else { no = p; printf("online: the pause menu's animation is not as expected: no Online row there\n"); }
+        }
+        InterlockedExchange(&g_pause_row, p == from);
+        if (p == from) c->x[0] = (uint64_t)(uintptr_t)with;
+        return;
+    }
     if (!c->x[0] || !name || strcmp(name, "SelectTitle")) return;
     static const uint8_t *src, *skip;                       /* the game's file last seen (each title scene loads it anew) */
     const uint8_t *d = (const uint8_t *)(uintptr_t)c->x[0];
     if (d == skip) { InterlockedExchange(&g_row_shown, 0); return; }
     if (d != src) {                                         /* a copy of the old one may still be in use: kept (820 bytes) */
         uint32_t size;
-        uint8_t *a = memcmp(d, "FLAN", 4) ? NULL : title_anim_with_row(d, le32(d + 12), &size);
+        uint8_t *a = memcmp(d, "FLAN", 4) ? NULL : title_anim_with_row(d, le32(d + 12), "ParList04", &size);
         if (!a) { skip = d; InterlockedExchange(&g_row_shown, 0); printf("online: the title menu's animation is not as expected: no Online row (F4 opens the online menu)\n"); return; }
         src = d; g_title_anim = a; g_title_anim_size = size;
     }
@@ -782,6 +827,23 @@ static void decide_save_hook(Ctx *c, void (*original)(Ctx *c)) {    /* MenuSelec
     online_menu_request();
 }
 
+static void decide_new_hook(Ctx *c, void (*original)(Ctx *c)) {     /* MenuSelectParts::isDecideNewGame() const: in a stage that row is ours */
+    uint64_t parts = c->x[0];
+    original(c);
+    if (!(c->x[0] & 1) || *(uint8_t *)(uintptr_t)(parts + 88)) return;   /* the title menu's own New Game */
+    Ctx keep; memcpy(&keep, c, sizeof keep);
+    c->x[0] = parts; call_guest(c, g_appear_wait);
+    memcpy(c, &keep, sizeof keep);
+    c->x[0] = 0;
+    InterlockedExchange(&g_want_mode, 1);
+    online_menu_request();
+}
+static int pause_row_install(void) {                       /* the stage table's sixth entry: nothing is stored there (0, read by nobody) */
+    DWORD old;
+    if (g_stage_table[5] != 0 || g_stage_table[6] != 0 || !VirtualProtect(g_stage_table + 5, 4, PAGE_READWRITE, &old)) return 0;
+    g_stage_table[5] = 2; VirtualProtect(g_stage_table + 5, 4, old, &old);
+    return modapi_hook_name("_ZNK15MenuSelectParts15isDecideNewGameEv", decide_new_hook) >= 0;
+}
 static void pause_wait_hook(Ctx *c, void (*original)(Ctx *c)) {    /* StageSceneStatePauseMenu: waiting for a choice */
     original(c);
     if (GetTickCount64() - g_pause_at > 2000) printf("online: the pause menu is open (X / F4: online menu)\n");
@@ -795,6 +857,7 @@ void online_install(void) {
     g_set_message = modapi_symbol("_ZN15MenuSelectParts16setSelectMessageEiPKDs");
     g_appear_wait = modapi_symbol("_ZN15MenuSelectParts10appearWaitEv");
     if (!g_set_message || !g_appear_wait) { printf("online: no Online row (F4 opens the online menu)\n"); return; }
+    g_decide_new = pause_row_install();
     modapi_hook_name("_ZN15MenuSelectParts6appearEi", menu_appear_hook);
     modapi_hook_name("_ZN24StageSceneStatePauseMenu13setAfterTitleEv", after_title_hook);
     modapi_hook_name("_ZN3eui8LayoutEx19GetAnimResourceDataEPKc", find_anim_hook);

@@ -9,7 +9,7 @@ Co-op over Steam: invite friends, everyone controls their own character in the s
    comes back (below). `runtime/coop_save.c`.
 3. **The other players in the level (done):** Mario, cap, animation, costume and captures of every player, the
    enemies shared by all, each player's name above them (below). `runtime/coop_player.c`, `runtime/coop_enemy.c`.
-4. **World sync (done):** moons (multi moons too), purple coins, gold coins, broken objects, checkpoint flags, the
+4. **World sync (done):** moons (multi moons too), the story, purple coins, gold coins, broken objects, checkpoint flags, the
    Odyssey (status, level, unlocked kingdoms) and everyone following the host to another kingdom (below).
    `runtime/coop_world.c`. Moons and purple coins are shared in every kingdom.
 5. **Mods and versions (done):** see "Versions and mods" below.
@@ -27,13 +27,13 @@ Co-op over Steam: invite friends, everyone controls their own character in the s
 ## The online menu
 
 The title menu has one more row below Options: **Online** opens the online menu, drawn like the game's own menus. A line
-in the corner says **ONLINE GAMES   F4 / X**: X on the controller on the title screen, or F4 at any time, opens it as
+in the corner says **ONLINE GAMES** and the button: X on the controller on the title screen, or F4 at any time, opens it as
 well, also when a mod changes the title menu. `SMO_TITLE_ROW=0` leaves the title menu as the game has it.
 
 How the row is made (`runtime/smo_online.c`): the title menu is the game's pause menu, whose sixth row (Save) the title
 hides. The layout's title animation is given that row again, one place below Options, when the game loads it; the
-title's sixth choice points to it; deciding it opens the online menu instead of saving. The in-game pause menu is
-unchanged. The row's text box holds 9 characters (its size comes from the game), hence "Online".
+title's sixth choice points to it; deciding it opens the online menu instead of saving. The in-game pause menu
+has the same row below Options, made the same way: there it is the title's New Game, which the pause menu hides. The row's text box holds 9 characters (its size comes from the game), hence "Online".
 
 - **Online games:** the games you can join, in sections: invitations to you, your Steam friends' games (friends-only
   lobbies included), public games, and games on your network (LAN). A game with a password shows `[locked]` and asks
@@ -43,9 +43,10 @@ unchanged. The row's text box holds 9 characters (its size comes from the game),
   game" opens it and closes the menu: then choose your save file in the title menu as always (stage 2 shares it).
 - **While in a game:** the players with their ping, "Invite friends" (Steam) and leaving. The host gets three tabs
   (L / R): **Players**, **Game mode** (the mode and its settings, start and stop a round) and **Kingdoms** (takes every
-  player there). It also opens from the pause menu with X; starting a round or a journey closes the pause menu.
+  player there). It also opens from the pause menu, with its row **Online** (on the tab
+  *Game mode*) or with X; starting a round or a journey closes the pause menu.
 
-Someone joining or leaving shows a short pop-up in the corner.
+Everyone sees a short pop-up when someone connects, disconnects, loses the connection or is back.
 
 ## Console (F9)
 
@@ -60,7 +61,7 @@ Everything is also in the console, `coop help` lists it:
 | `coop status`, `coop say <text>`, `coop leave` | |
 | `coop mode ...`, `coop follow on\|off` | host only |
 | `coop round start\|stop`, `coop round <hide s> <round s> [seekers]` | host only: a round, its times (0 = no limit) |
-| `coop round up\|down`, `coop round seek\|watch` | host only: the timer's direction, what found players do |
+| `coop round up\|down`, `coop round seek\|watch`, `coop round gone hidden\|found` | host only: the timer's direction, what found players do |
 | `coop round roles on\|off` | host only: everyone may choose their role |
 | `coop role any\|hide\|seek` | the role you want, when the host allows it |
 | `coop warp [number]` | host only: everyone to a kingdom; without a number the list |
@@ -161,7 +162,7 @@ Console commands that change the game for everyone (F9 console, `/` commands) ar
   in a stage switches by itself after a three-second countdown: the save is put in place and the game loads the host's
   file directly (the game's own reload, `HakoniwaSequence` DestroyToReboot with the file to play). Everyone has the
   same progress: moons, kingdoms, coins and outfits.
-- **The online menu in a stage:** X (keyboard C) or F4 in the pause menu opens it. In your own game or as host the game
+- **The online menu in a stage:** the row **Online** of the pause menu opens it, X (keyboard C) or F4 there as well. In your own game or as host the game
   saves first and the menu opens once the save is on disk.
 - **The client's own save is never at risk.** Before the host's save is loaded, the client's save folder is copied
   into a backup folder (`userdata/coop_backup/<time>/save`; `userdata/coop_backup/ACTIVE` names it). When the session
@@ -223,7 +224,9 @@ the rounds (`runtime/coop_mode.c`); the others show them: a line at the bottom o
   where the Odyssey has not landed. A seeker finds a hider by touching them. Hiders have no name tag; a captured enemy is a good disguise.
 - **Prop hunt:** the hiders become objects of the kingdom. The object is drawn by lot once the seekers are in the Odyssey; after that
   a button gives another one, as often as the host allows (*Other objects*), until the round ends. A line at the bottom of
-  the picture shows the button and how many changes are left. The button is V on the keyboard and Y on a controller; the
+  the picture shows the button and how many changes are left. The button is V on the keyboard and Y on a controller
+  (the press that changes the object does not throw Cappy); the line shows the one for what was used last, the keyboard as the
+  project's own key pictures (`launcher/web/img/keycaps`, `runtime/prompts.c`), and so do the game's own prompts; the
   launcher changes it (Settings, Controls; `controllers.ini`: `[hotkeys] prop_change`, `prop_change_pad`). The object has the collision
   of the real one: others bump into it and stand on it. Only Cappy thrown at it finds the player behind it. Up to 12
   objects per stage, of a fitting size, are chosen by a hash of their names, so every game has the same ones. They are made
@@ -239,6 +242,8 @@ Settings of hide and seek and prop hunt:
 - **Timer:** *down*: whoever is still hidden when the time is up wins. *Up*: the round goes on until the last hider is
   found, and who was hidden the longest wins.
 - **Found players:** *seek too*, or *watch* the ones still hidden (A: the next one).
+- **Players who are gone:** a hider who crashed or lost the connection *stays hidden* until the time is up, or *counts as
+  found* at once (then the round ends if they were the last one).
 - **Other objects** (prop hunt): how often a hider may change the object in a round: off, 1, 2, 3 (the default), 5, 10, 20 or
   no limit.
 - Time to hide, round length (timer down), number of seekers at the start.
@@ -247,6 +252,16 @@ Settings of hide and seek and prop hunt:
   equals, who has been it least often. With *off* the lot decides.
 
 Whoever joins during a round plays along: as a hider while the others still hide, after that as a seeker.
+
+**Back after a crash.** Whoever was in the round before and joins again goes on as what they were: the role, in prop hunt
+the same object and the changes already used, and the place where they last stood on firm ground. Outside a round they get
+their place back as well, as long as the host is still in that kingdom. The clock always runs on.
+While they are missing, a hider who crashed or lost the connection still counts as hidden, or as found, as the host
+chose (*Players who are gone*). When the last seeker is missing, in tag the second player, the round goes on for three
+minutes, then a hider seeks or the round ends. Whoever leaves on purpose is out of the round at once. The host keeps all
+this (`g_gone` in `runtime/coop_mode.c`, until the session ends) and sends it with `MSG_RESUME`; it recognises a player by
+their Steam id, or without Steam by a random number in the player's user data folder (`coop_id.txt`), which only goes to the
+host. A game that is started again before the old one is missed (15 s) takes its place in the player list.
 
 **Kingdoms** takes every player to a kingdom. One the host's save has not reached yet asks a second time, because
 the journey can skip parts of the story in that save.
@@ -260,6 +275,7 @@ a warp painting the painting leads nowhere, and without an entry in `ItemList` t
 
 For tests (environment): `SMO_COOP_MODE=hideandseek|prophunt|tag|freeroam`, `SMO_COOP_ROUND=<s>` starts a round that many
 seconds after two play, `SMO_COOP_HIDE` and `SMO_COOP_TIME` (seconds), `SMO_COOP_TIMER=up`, `SMO_COOP_FOUND=watch`,
+`SMO_COOP_GONE=found`,
 `SMO_COOP_FIRST=<player>` the first seeker, `SMO_COOP_WARP=<s>:<kingdom>`, `SMO_COOP_STAGE=<s>:<stage>` takes
 this player alone to a stage, `SMO_COOP_ROLES=1` roles can be chosen, `SMO_COOP_REROLLS=<n>` changes of the object (-1: no limit), `SMO_COOP_WATCH=1` the seeker watches,
 `SMO_ONLINE_KEYS=<u d l r A B L R>` presses keys in the menu of a running game,
@@ -303,19 +319,43 @@ second each game looks for flags that came on and tells the others (`COOP_MSG_MO
 the game's own `GameDataFile::setGotShine(int)` (counts and the kingdom's list as when collected). A moon of the stage
 that becomes got that way goes away; one this game's Mario is collecting stays his. Moons are taken over in every
 kingdom, and every 5 s each game sends all its moons as bits (`COOP_MSG_MOONS`), so none is missed. A multi moon is one
-moon there and counts 3 through the game's own path. A client still on its own save neither sends nor takes moons and
+moon there and counts 3 through the game's own path. The moon counter at the top left is written anew then (the game does
+that only when a stage starts or this Mario gets one). A client still on its own save neither sends nor takes moons and
 coins; that starts once it plays the host's file.
+
+**The story:** the save has two numbers for each kingdom, its scenario (which objects, bosses and people its stages have)
+and its main quest. The game raises the scenario with the stage change after a multi moon. Each game sends its numbers
+when they change and every 5 s (`COOP_MSG_STORY`); the others take the one that is further on. The scenarios have an
+order of their own (Cascade: 1, 2, 7 = main story done, 3 = after the ending, 4 = moon rock), read from the game's world
+list (`story_rank`). A player in that kingdom's home stage goes there anew with the next scenario, once no cutscene or
+talk is on and no round of a game mode runs; in any other stage only the number is set, and the kingdom is made after it
+on the way back. Leaving a kingdom makes its story done in the save of who leaves, so a player takes the story of the
+kingdom they are in only from players who are there too. A story moon of
+another kingdom leaves the main quest and the start point of the kingdom one is in alone.
+`SMO_WORLD_STORY_WALK=<kingdom>.<scenario>,...` (TEST) takes this game through these, waits at each until the other player
+is there with the same scenario, and logs OK or FAILED.
+
+**A kingdom's resources:** `WorldResourceLoader` keeps one kingdom loaded. On the first visit to the Cap Kingdom it loads
+Cap and Cascade together and then refuses every other kingdom until the Odyssey's flight frees both. A direct change (the
+host's travel menu, following the host) has no flight: the next kingdom did not fit into the memory left, and the game
+aborted. `world_request_hook` (coop_world.c) frees them when a stage of another kingdom is loaded, and stops a load of the
+old kingdom that still runs. It acts only inside `HakoniwaSequence::exeLoadStage`: elsewhere the game asks every frame
+until a load is over.
 
 **Coins:** one purse for everyone. Each game looks at its coin count every frame and tells the others any change (coins
 got, paid in a shop, lost by a miss; `COOP_MSG_COINS`, reliable), and they add the same with the game's
 `GameDataFile::addCoin`. `SMO_WORLD_COINS_AT=<frames>:<n>` (TEST) gives this game n coins (negative: takes them).
+`SMO_WORLD_PICK_AT=<s>:gold|moon|grand:<n>` (TEST) puts the player on n gold coins, moons or multi moons, so that the game
+collects them by itself, and logs the counts on both sides. A multi moon that hangs on its boss is given with
+`Shine::getDirectWithDemo` after 200 frames (one placed with the stage: `appearPopupGrandByBoss`, then `Shine::get`).
 
 The log says when a game starts or stops sharing the progress, and why not (`this game shares / does not share the
 session's progress`): a client shares it once it plays the host's file of the host's save.
 
 **Purple coins:** `GameDataFile::addCoinCollect` is watched for the coin's stage and placement id; the others mark the
 same coin in their save (count and save request as the game does) and a coin with that id in their stage goes away
-(`COOP_MSG_COIN`).
+(`COOP_MSG_COIN`), also on the 2D walls. `SMO_WORLD_PURPLE_AT=<s>:<first>:<n>` (TEST) lets this game collect n of them and
+logs the count and the coins still there.
 
 **Broken objects:** rocks, walls and crates of the map (`BreakMapParts`), brick blocks (3D and 2D), crystals and cacti
 are listed with their placement id when made. One that dies in a game is told to the others (`COOP_MSG_BREAK`), where
@@ -343,6 +383,10 @@ route chosen on the world map comes too. The Odyssey on screen asks for the stat
 player changed them.
 `SMO_WORLD_HOME_AT=<stage frames>` (TEST) raises the Odyssey's level by one in this game,
 `SMO_WORLD_UNLOCK_AT=<stage frames>:<world id>` (TEST) unlocks that kingdom in this game.
+
+**Capture models:** each puppet gets a model of each kind of object that can be captured in the stage. Yoshi (Mushroom
+Kingdom) makes his pose in his own code, not from his archive: a plain model of him had none and the stage crashed while
+it was made. `actor_srt_hook` (coop_player.c) gives our own models the usual pose then.
 
 **Follow the host** (on by default): the host tells everyone its kingdom and stage (`COOP_MSG_WORLD`, every 3 s and
 when it changes). A client in another kingdom goes there as soon as the host is in that kingdom's home stage (where the

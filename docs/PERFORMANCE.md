@@ -108,6 +108,35 @@ chains: `nvnBufferGetAddress` 1.2%). Both now have 65,536 chains hashed by the h
 shows in the profile and the buffer address takes 0.4%. Where the render thread waits for the GPU, as on the test PC,
 this shows as more waiting on the main thread; on a slower processor it is frame time.
 
+## Every kingdom
+
+`tests\perf_cascade.py <run> --save <save folder> --stage <home stage> --scenario <n> --seq tests\perf_kingdom.seq --speed 3`:
+standing at the start point, the camera turned right and left, after the ending, one player, 1280x720 window (the game
+draws 1920x1080), held at 180. Ryzen 7 5800X, RTX 3090, 2026-12-19, other programs open. Cascade twice: 134 and 131.
+
+| kingdom | average fps | heaviest window (fps) | lowest 1% low |
+|---|---|---|---|
+| Cap | 135 | 92 | 55 |
+| Cascade | 134 | 87 | 64 |
+| Sand | 125 | 68 | 51 |
+| Lake | 131 | 83 | 50 |
+| Wooded | 115 | 95 | 53 |
+| Cloud | 174 | 167 | 95 |
+| Lost | 82 | 54 | 23 |
+| Metro | 97 | 55 | 34 |
+| Snow | 146 | 122 | 55 |
+| Seaside | 117 | 80 | 58 |
+| Luncheon | 138 | 84 | 50 |
+| Ruined | 127 | 96 | 69 |
+| Bowser's | 138 | 67 | 36 |
+| Moon | 72 | 58 | 21 |
+| Mushroom | 133 | 92 | 51 |
+| Dark Side | 171 | 162 | 68 |
+| Darker Side | 148 | 96 | 62 |
+
+At the game's normal speed the three heaviest: Lost 56.5 fps on average (1% low 21), Metro 59.7, Moon 58.9 (1% low 21).
+In Lost the render thread's batch replay takes 17 ms at the start point, 11 of them preparing draws; the GPU needs 2 ms.
+
 ## Start-up: from the window to the title menu
 
 After the window opens (about 6.5 s) the game shows its controller hint screen while its loading thread hands about

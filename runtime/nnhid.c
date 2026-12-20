@@ -753,28 +753,38 @@ static void combo_check(uint32_t id, uint64_t pad) {
 /* Prop hunt: the hider's button for another object (controllers.ini [hotkeys] prop_change: a key, prop_change_pad: buttons of
  * a pad; 'V' in a test script). Not the game's Y: a click with the keyboard's Y would use up the changes by accident. */
 static volatile LONG g_pad_used = -1;                         /* what player 1 played with last: 1 a pad, 0 the keyboard, -1 neither yet */
-static void prop_check(uint32_t id, uint64_t pad) {
-    static int was;
-    int dbg_menu_open(void); void coop_mode_reroll(void);
-    if (id != 0) return;
+int hid_pad_used(void) {                                      /* prompts.c: 1 = a controller was used last (before any input: one is there) */
+    if (g_pad_used >= 0) return (int)g_pad_used;
+    return sdl_on() ? nnpad_present(0) : g_x_synth == 1 || x_present(g_source[0]);
+}
+static uint64_t prop_check(uint32_t id, uint64_t pad) {       /* the buttons the game must not see: they changed the object */
+    static int was; static uint64_t taken;
+    int dbg_menu_open(void); int coop_mode_reroll(void);
+    if (id != 0) return 0;
     uint64_t combo = nnpad_prop_combo();
     int vk = nnpad_hotkey_vk(4);
-    if (pad) InterlockedExchange(&g_pad_used, 1);
     int on = (combo && (pad & combo) == combo) || scripted('V') || script_key('V') || seq_key('V') ||
              (vk && keyboard_ours() && !dbg_menu_open() && (GetAsyncKeyState(vk) & 0x8000) != 0);
-    if (on && !was) coop_mode_reroll();
+    int own = combo && (pad & combo) == combo;
+    if (on && !was && coop_mode_reroll() && own) taken = combo;   /* Y throws Cappy too: not with the same press */
+    if (!(pad & taken)) taken = 0;
     was = on;
+    return taken;
 }
 void hid_prop_key_name(char *out, size_t cap) {               /* coop_mode.c: "V" or "Y", for the line on screen */
     void dbg_vk_name(int vk, char *out, size_t cap);
-    int vk = nnpad_hotkey_vk(4), pad = g_pad_used < 0 ? sdl_on() && nnpad_present(0) : (int)g_pad_used;
+    int prompts_keyboard(void);                               /* as the game's own prompts show it */
+    int vk = nnpad_hotkey_vk(4), pad = !prompts_keyboard();
     uint64_t combo = nnpad_prop_combo();
     out[0] = 0;
-    if (vk && (!pad || !combo)) { dbg_vk_name(vk, out, cap); return; }
-    for (int b = 0; b < 16; b++) if (combo >> b & 1) {
-        static const char *const nice[16] = {"A", "B", "X", "Y", "LS", "RS", "L", "R", "ZL", "ZR", "+", "-", "Left", "Up", "Right", "Down"};
-        size_t n = strlen(out); snprintf(out + n, cap - n, "%s%s", n ? " + " : "", nice[b]);
+    if (vk && (!pad || !combo)) { char k[24]; dbg_vk_name(vk, k, sizeof k); snprintf(out, cap, "\x01%02x%s\x02", vk & 0xff, k); return; }   /* hud_tag draws the key */
+    static const unsigned short glyph[16] = {0xe0e0, 0xe0e1, 0xe0e2, 0xe0e3, 0xe104, 0xe105, 0xe0e4, 0xe0e5, 0xe0e6, 0xe0e7, 0xe0ef, 0xe0f0, 0xe0ed, 0xe0eb, 0xe0ee, 0xe0ec};
+    size_t n = 0;
+    if (combo && cap > 24) out[n++] = 3;                      /* ... and the game's pictures of the buttons */
+    for (int b = 0; b < 16 && n && n + 5 < cap; b++) if (combo >> b & 1) {
+        out[n++] = (char)(0xe0 | glyph[b] >> 12); out[n++] = (char)(0x80 | (glyph[b] >> 6 & 0x3f)); out[n++] = (char)(0x80 | (glyph[b] & 0x3f));
     }
+    if (n) { out[n++] = 2; out[n] = 0; }
 }
 static void menu_after(uint32_t id, uint64_t *buttons, int *lx, int *ly) {
     if (id < 8 && (g_menu_mask[id] || g_menu_stick[id])) {
@@ -907,7 +917,7 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
     if (!player_connected(id)) return;
     uint64_t buttons = 0;
     int lx = 0, ly = 0, rx = 0, ry = 0, wired = 1;
-    uint64_t own_pad = 0;                                     /* the buttons of a real pad */
+    uint64_t own_pad = 0; int pad_moved = 0;                  /* the buttons of a real pad; its sticks are used */
     if (!(g_x_synth == 1 && id == 0) && !(g_x_synth == 2 && id == 1) &&
         ((int)id == g_keyboard_player || (id == 0 && scripted_run()))) {    /* keyboard, and the test scripts on player 1 */
         for (size_t i = 0; i < sizeof g_keymap / sizeof g_keymap[0]; i++) if (key_for(id, g_keymap[i].vk, g_keymap[i].bit)) buttons |= 1ull << g_keymap[i].bit;
@@ -918,6 +928,7 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
         if (sdl_on() && (int)id == g_keyboard_player && !rx && !ry && keyboard_ours()) mouse_look(&rx, &ry);      /* PC port: the mouse turns the camera */
         if ((int)id == g_keyboard_player) keyboard_motion(id, &lx, &ly, &buttons);                     /* PC port: SHAKE / SPIN keys */
     }
+    int kb_used = buttons || lx || ly;                        /* a key of the keyboard (not the mouse alone) */
     int slot = g_source[id];
     if (sdl_on()) {
         NnPadState ps;
@@ -932,6 +943,7 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
             }
             if (devices_live()) {
                 buttons |= ps.buttons; own_pad = ps.buttons;
+                pad_moved = abs(ps.lx) > STICK_MAX / 3 || abs(ps.ly) > STICK_MAX / 3 || abs(ps.rx) > STICK_MAX / 3 || abs(ps.ry) > STICK_MAX / 3;
                 if (ps.lx || ps.ly) { lx = ps.lx; ly = ps.ly; }
                 if (ps.rx || ps.ry || !rx) { rx = ps.rx; ry = ps.ry; }
                 combo_check(id, ps.buttons);
@@ -945,14 +957,16 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
         if (g->lt >= 85) pad |= 1ull << BTN_ZL;
         if (g->rt >= 85) pad |= 1ull << BTN_ZR;
         buttons |= pad; own_pad = pad;
+        pad_moved = abs(g->lx) > STICK_MAX / 3 || abs(g->ly) > STICK_MAX / 3 || abs(g->rx) > STICK_MAX / 3 || abs(g->ry) > STICK_MAX / 3;
         combo_check(id, pad);
         if (g->lx || g->ly) { lx = g->lx < -STICK_MAX ? -STICK_MAX : g->lx; ly = g->ly < -STICK_MAX ? -STICK_MAX : g->ly; }
         rx = g->rx < -STICK_MAX ? -STICK_MAX : g->rx;
         ry = g->ry < -STICK_MAX ? -STICK_MAX : g->ry;
         wired = !g_x[slot].wireless;
     }
-    if (id == 0 && !own_pad && (buttons || lx || ly)) InterlockedExchange(&g_pad_used, 0);
-    prop_check(id, own_pad);
+    if (id == 0 && (own_pad || pad_moved)) InterlockedExchange(&g_pad_used, 1);
+    else if (id == 0 && kb_used) InterlockedExchange(&g_pad_used, 0);
+    buttons &= ~prop_check(id, own_pad);
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
     if (g_press_until > GetTickCount64() && (GetTickCount64() / 120 & 1)) buttons |= 1ull << BTN_B;   /* online_resume */
     {   /* smo_online.c: X on the title screen or in the pause menu opens the online menu (a pad, the keyboard, a test) */

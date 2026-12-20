@@ -14,6 +14,7 @@ void hud_bar(float x, float y, float w, float h, float r);                      
 void hud_pill(float x, float y, float w, float h, uint32_t rgba);                          /* the info balloon of Cappy's hints */
 void hud_cappy(float x, float y, float size);                                              /* Cappy, as that balloon shows him */
 void hud_cursor(float x, float y, float size);                                             /* the cap cursor */
+int  hud_keycap(float x, float y, float size, int vk);
 void hud_arrow(float cx, float cy, float size, int left, uint32_t rgba);
 void hud_save_icon(float cx, float cy, float size, float deg, uint32_t rgba);   /* the save icon, turned (white in the game: tinted here) */
 

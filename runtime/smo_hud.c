@@ -219,17 +219,50 @@ float hud_text(float x, float y, float px, uint32_t rgba, int flags, const char 
 }
 
 /* ---------------------------------------------------------------- a name tag: the letters only, white with a dark rim */
+/* a key's picture, size x size at (x, y), with a dark rim; 0: there is none */
+int hud_keycap(float x, float y, float size, int vk) {
+    const UiImage *prompts_keycap(int vk), *im = prompts_keycap(vk);
+    if (!im) return 0;
+    float c = x + size * 0.5f, cy = y + size * 0.5f, o = size * 0.05f;
+    for (int i = 0; i < 8; i++) turned(im, c + cosf((float)i * 0.7854f) * o, cy + sinf((float)i * 0.7854f) * o, size, 0, 0x101018d0u);
+    turned(im, c, cy, size, 0, 0xffffffffu);
+    return 1;
+}
 int hud_tag(const char *utf8, unsigned char *bgra, int maxw, int maxh, int win_h, int *w, int *h, int px) {
+    /* in front, a key (\\1 its code in two hex digits, its name \\2: its keycap, or drawn with the name) or the game's pictures of buttons (\\3 glyphs \\2): nnhid.c hid_prop_key_name */
+    char front[40] = ""; int kind = utf8[0] == 1 || utf8[0] == 3 ? utf8[0] : 0;
+    if (kind) {
+        const char *e = strchr(utf8, 2);
+        if (!e || e - utf8 - 1 >= (int)sizeof front) return 0;
+        memcpy(front, utf8 + 1, (size_t)(e - utf8 - 1)); front[e - utf8 - 1] = 0; utf8 = e + 1;
+    }
+    const UiImage *prompts_keycap(int vk), *icon = NULL; int vk = 0;
+    if (kind == 1 && strlen(front) > 2) {
+        sscanf(front, "%2x", (unsigned *)&vk);
+        icon = prompts_keycap(vk); memmove(front, front + 2, strlen(front) - 1);
+    }
     if (!hud_ready() || !hud_has_glyphs(utf8)) return 0;
     double k = win_h / 1080.0; if (k < 0.6) k = 0.6; if (k > 2.5) k = 2.5;
     float p = (float)(px * k), pad = p * 0.3f + 3;
     if (!hud_begin(8, 8)) return 0;
-    float tw = hud_text_width(utf8, p, HUD_TITLE);
+    float tw = hud_text_width(utf8, p, HUD_TITLE), fw = 0, kh = p * 1.25f, kp = p * 0.8f;
+    if (icon) fw = kh = p * 1.4f;
+    else if (kind == 1) { fw = hud_text_width(front, kp, 0) + p * 0.6f; if (fw < kh) fw = kh; }
+    else if (kind) fw = hud_text_width(front, p * 1.15f, 0);
+    if (fw > 0) tw += fw + p * 0.12f;
     int pw = (int)(tw + 2 * pad + 1), ph = (int)(p * 1.45f + 2 * pad);
     if (pw > maxw) pw = maxw;
     if (ph > maxh) ph = maxh;
     if (!hud_begin(pw, ph)) return 0;
-    hud_text(pad, pad, p, 0xfffaf0ff, HUD_TITLE | HUD_OUTLINE | HUD_SHADOW, "%s", utf8);
+    if (icon) {                                           /* launcher/web/img/keycaps, with the dark rim of the letters */
+        hud_keycap(pad, pad - p * 0.06f, fw, vk);
+    } else if (kind == 1) {
+        hud_panel(pad - 1, pad - 1, fw + 2, kh + 2, p * 0.24f, 0x101018d0u, 0);
+        hud_panel(pad, pad, fw, kh, p * 0.22f, 0xf8f6f0ffu, 0);
+        hud_rect(pad + p * 0.12f, pad + kh - p * 0.12f, fw - p * 0.24f, p * 0.07f, 0x00000030u);
+        hud_text(pad + fw * 0.5f, pad + (kh - kp * 1.2f) * 0.5f, kp, 0x2a2a30ffu, HUD_CENTRE, "%s", front);
+    } else if (kind) hud_text(pad, pad, p * 1.15f, 0xfffaf0ff, HUD_OUTLINE | HUD_SHADOW, "%s", front);
+    hud_text(pad + (fw > 0 ? fw + p * 0.12f : 0), pad, p, 0xfffaf0ff, HUD_TITLE | HUD_OUTLINE | HUD_SHADOW, "%s", utf8);
     hud_end(bgra, maxw);
     *w = pw; *h = ph;
     return 1;

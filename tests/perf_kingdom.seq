@@ -1,0 +1,12 @@
+# Frame rate in any kingdom (tests/perf_cascade.py --stage ... --seq tests/perf_kingdom.seq): stand at the start point, turn
+# the camera right, then left; nothing is run, so that the player falls off nowhere. Steps in polls, one per frame.
+
+@until-nerve:MenuSelectPartsNrvSelect:Z/30 60:Z
+@until-nerve:StageSceneNrvPlay:Z/45
+
+# A: settle, stand
+300
+600
+# B: the camera right, then left
+1:6/720 120
+1:4/600 300

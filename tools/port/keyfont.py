@@ -228,6 +228,24 @@ class DeviceFont:
         self.img[oy:oy + side, x:x + w] = k              # from the cell's left edge: the glyph starts there
         self.set_width(g, w)
 
+    def share_widths(self, orig):
+        """Every glyph that differs from `orig` (the same font as the game has it) gets a width that holds both pictures,
+        each in its middle. Returns the sheet of `orig` moved the same way: the two can be exchanged without a new layout."""
+        other = orig.img.copy()
+        for g in sorted(set(self.codes.values())):
+            at = self.cwdh + 16 + g * 3
+            x, y = self.cell(g)
+            mine, its = self.img[y:y + self.ch, x:x + self.cw].copy(), orig.img[y:y + self.ch, x:x + self.cw].copy()
+            if self.d[at:at + 3] == orig.d[at:at + 3] and (mine == its).all():
+                continue
+            a, b = self.d[at + 1], orig.d[at + 1]           # the widths drawn
+            w = max(a, b)
+            for img, pic, n in ((self.img, mine, a), (other, its, b)):
+                img[y:y + self.ch, x:x + self.cw] = 0
+                img[y:y + self.ch, x + (w - n) // 2:x + (w - n) // 2 + n] = pic[:, :n]
+            self.set_width(g, w)
+        return other
+
     def data(self):
         enc = bc4_encode(np.flipud(self.img))
         sw = swizzle(enc, self.sw // 4 * 8, self.shh // 4, bytes(self.d[self.px_off:self.px_off + self.px_size]))
@@ -304,6 +322,32 @@ def keycap(name):
     return Image.open(p) if os.path.isfile(p) else None
 
 
+def write_keycaps(out):
+    """<out>/keycaps.bin for runtime/prompts.c: every keycap picture, 'AKC1', count, size, then name[16] and size x size grey
+    bytes each. The font has only the keys bound to the controller's buttons; the game modes show others too."""
+    names, size = sorted(n[:-4] for n in os.listdir(KEYCAPS) if n.endswith('.png')), 64
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, 'keycaps.bin'), 'wb') as f:
+        f.write(b'AKC1' + struct.pack('<II', len(names), size))
+        for n in names:
+            f.write(n.encode('ascii')[:15].ljust(16, b'\0') + keycap(n).convert('L').resize((size, size), Image.LANCZOS).tobytes())
+
+
+def write_pair(romfs, lang, out, font):
+    """write(), and <out>/prompts.bin for runtime/prompts.c: 'APF1', the font's size, offset and size of its pixels, the font with
+    the keys, the pixels with the controller's buttons."""
+    other = font.share_widths(load(romfs, lang))
+    dst = write(romfs, lang, out, font)
+    keys, img = font.data(), font.img
+    font.img = other
+    buttons = font.data()[font.px_off:font.px_off + font.px_size]
+    font.img = img
+    with open(os.path.join(out, 'prompts.bin'), 'wb') as f:
+        f.write(b'APF1' + struct.pack('<III', len(keys), font.px_off, font.px_size) + keys + buttons)
+    write_keycaps(out)
+    return dst
+
+
 def write(romfs, lang, out, font):
     src = os.path.join(romfs, 'LocalizedData', lang, 'LayoutData', 'FontData.szs')
     orig = open(src, 'rb').read()
@@ -343,7 +387,7 @@ def main():
             print('%04x glyph %2d -> %s' % (code, g, lab))
     else:
         print('button glyphs replaced: %d' % apply_bindings(font, a.controllers))
-    print(write(a.romfs, a.lang, a.out, font))
+    print(write_pair(a.romfs, a.lang, a.out, font) if a.cmd == 'build' else write(a.romfs, a.lang, a.out, font))
 
 
 if __name__ == '__main__':

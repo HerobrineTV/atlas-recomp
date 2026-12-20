@@ -1,5 +1,19 @@
 [
  {
+  "title": "0.10 Co-op game modes, shared story & SteamOS",
+  "date": "2026-12-20",
+  "text": "Play hide and seek, prop hunt or tag online, or roam freely. The story now goes on for everyone, and there is a first version for SteamOS and the Steam Deck.",
+  "items": [
+   "Game modes in rounds: hide and seek, prop hunt (become an object of the kingdom) and tag; free roam with everyone on their own save",
+   "The host has a menu in the running game: players, game mode with its settings, and kingdoms, which takes everyone there",
+   "Players can choose their role if the host allows it; the seekers wait in the Odyssey while the others hide",
+   "The story is shared in the same kingdom; messages when a player connects or disconnects, joining again also works during a round",
+   "Fixed: stutters in the Lost and Moon Kingdom, a picture that could turn yellow or white, and several crashes in online play",
+   "SteamOS and Steam Deck: starts with the Proton of your Steam, installs with a double click. New, and not tested on a real Steam Deck yet",
+   "Older versions cannot play with 0.10: everyone needs to update"
+  ]
+ },
+ {
   "title": "0.9.2 Co-op: the shared Odyssey, versions & mods",
   "date": "2026-12-18",
   "text": "In online play the Odyssey is now shared too, and a game whose version or mods differ says exactly what differs instead of drifting apart.",

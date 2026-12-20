@@ -171,7 +171,9 @@ def main():
             watcher = achievements.Watcher(os.path.abspath(a.userdata) if a.userdata else T.build('userdata'))
             watcher.check()                                             # the saves as they are now: no pop-ups for them
             watcher.start()
-        with open(log, 'w', encoding='utf-8', errors='replace') as f:
+        open(log, 'w').close()                                          # 'a' below: under Proton the game writes to it too
+        wine.log_to(env, log)
+        with open(log, 'a', encoding='utf-8', errors='replace') as f:
             try:
                 r = subprocess.run(wine.command(exe) + [os.path.relpath(T.elf('main'), BIN), str(max(a.seconds, 0))], cwd=BIN, stdout=f,
                                    stderr=subprocess.STDOUT, env=env,      # 0: no time limit, until the window is closed

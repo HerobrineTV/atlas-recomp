@@ -2,6 +2,7 @@
 
 The runtime's switches are environment variables with the `SMO_` prefix; pass them to a run with
 `scripts\run.py <run name> --env NAME=VALUE`. Everything a run prints goes to `build\run\<run name>.log`.
+(`SMO_LOG_FILE=<file>` makes the game append its output to a file by itself; run.py sets it under Proton, which drops it.)
 
 ## The log at a glance
 

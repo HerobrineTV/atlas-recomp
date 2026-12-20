@@ -70,8 +70,8 @@ testing: reports are welcome.
 ### SteamOS and the Steam Deck
 
 Nothing is installed into the system, which SteamOS keeps read-only: all of it lives in the project's folder, the
-prefix and the downloads in your home folder. **Not tested on a Steam Deck yet** (the parts are tested on Ubuntu, with
-Wine and with a stand-in for Proton): reports are welcome.
+prefix and the downloads in your home folder. Tested on a Steam Machine (SteamOS 3.9, AMD graphics, Proton 11) in the
+desktop mode: installing, building and playing. **Not tested on a Steam Deck yet**: reports are welcome.
 
 1. In Steam: Library, Tools, install "Proton Experimental" or a numbered Proton.
 2. Switch to the desktop mode, unpack `AtlasRecomp-linux.zip`, for example into your home folder, and open
@@ -87,7 +87,8 @@ controller, when Steam gives them to it as one (controller layout "Gamepad").
 
 Without a graphics card's driver (a virtual machine, WSL) Vulkan falls back to Mesa's software driver, llvmpipe. The game
 runs there, for tests only: it takes seconds per frame, and some shadows are wrong (dark areas with straight edges, where a
-shadow's box reaches behind the camera). The same draw with the same data is right on an NVIDIA card under Windows.
+shadow's box reaches behind the camera). The same draw is right on an NVIDIA card under Windows and on an AMD card under
+SteamOS.
 
 ## Your game files
 

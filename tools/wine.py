@@ -179,6 +179,12 @@ def env(base=None):
     return e
 
 
+def log_to(e, log):
+    """Proton starts the game through its own steam.exe, which does not pass the output on: the game writes its log itself."""
+    if not WINDOWS and proton_script():
+        e['SMO_LOG_FILE'] = win_path(os.path.abspath(log))
+
+
 def proton_data():
     return os.environ.get('SMO_WINEPREFIX') or os.path.join(os.path.expanduser('~'), '.local', 'share', 'atlas-recomp', 'proton')
 

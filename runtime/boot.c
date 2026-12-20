@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <malloc.h>
+#include <io.h>
 #include <math.h>
 #include <windows.h>
 #include "runtime.h"
@@ -290,6 +291,14 @@ static DWORD WINAPI guest_main(LPVOID arg) {
 
 int main(int argc, char **argv) {
     g_elf = argc > 1 ? argv[1] : GAME_ELF_DEFAULT;   /* SMO port: the target's main.elf from the exe's folder (image.h) */
+    {   /* SMO_LOG_FILE=<file>: the output goes to the end of that file (tools/wine.py sets it for Proton, whose steam.exe starts
+         * the game without the output it was given itself) */
+        const char *lf = getenv("SMO_LOG_FILE");
+        if (lf && *lf && freopen(lf, "ab", stdout)) {
+            _dup2(_fileno(stdout), _fileno(stderr)); setvbuf(stderr, NULL, _IONBF, 0);
+            SetStdHandle(STD_OUTPUT_HANDLE, (HANDLE)_get_osfhandle(_fileno(stdout))); SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(_fileno(stdout)));
+        }
+    }
     setvbuf(stdout, NULL, _IONBF, 0);
     {   /* pad tools and their self-test (nnpad_sdl.c): no game is started */
         int nnhid_pad_selftest(void), nnpad_tool(int, char **);

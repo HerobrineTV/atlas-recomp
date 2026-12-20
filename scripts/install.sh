@@ -119,6 +119,14 @@ PYEOF
     note "libtinfo.so.5 (Debian libtinfo5 6.4) -> $LLVM/compat"
     clang_ok || fail "clang 9 laeuft nicht / does not run: $LLVM/bin/clang --version"
 fi
+# lld wants libxml2.so.2 (it merges manifests with it, which the build does not use). Newer systems (SteamOS, Arch) only have
+# libxml2.so.16, with the same functions: a link to it beside libtinfo
+lld_ok() { LD_LIBRARY_PATH="$LLVM/compat${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$LLVM/bin/lld-link" --version >/dev/null 2>&1; }
+if ! lld_ok; then
+    x=$(ldconfig -p 2>/dev/null | sed -n 's/.*libxml2\.so\.[0-9]* .*x86-64.*=> //p' | head -n 1)
+    [ -n "$x" ] && mkdir -p "$LLVM/compat" && ln -sf "$x" "$LLVM/compat/libxml2.so.2" && note "libxml2.so.2 -> $x"
+    lld_ok || fail "lld laeuft nicht, fehlt libxml2? / does not run, is libxml2 missing? $LLVM/bin/lld-link --version"
+fi
 note "$LLVM"
 
 # ---- the C library and Windows SDK clang compiles and links against (Microsoft's, under Microsoft's licence):
@@ -135,9 +143,12 @@ if ! ls "$XW"/VC/Tools/MSVC/*/lib/x64/libcmt.lib >/dev/null 2>&1; then
     note 'lade MSVC 14.29 + Windows SDK 10.0.19041 von Microsoft / downloading them from Microsoft (1-3 Minuten / minutes)'
     # VS 2019's versions (manifest 16), as on Windows. Symlinks on: they give the headers' other spellings (Linux is
     # case-sensitive, the Windows headers are not written for that).
-    "$xw" --accept-license --manifest-version 16 --sdk-version 10.0.19041 --arch x86_64 --variant desktop --temp -L warn \
-        splat --use-winsysroot-style --preserve-ms-arch-notation --output "$XW"
-    r=$?; rm -rf "$tmp"
+    # its temporary files beside its output: it moves them, which fails from one file system to another (SteamOS: /tmp is
+    # in memory)
+    mkdir -p "$DEPS/xwin-tmp"
+    TMPDIR="$DEPS/xwin-tmp" "$xw" --accept-license --manifest-version 16 --sdk-version 10.0.19041 --arch x86_64 --variant desktop \
+        --temp -L warn splat --use-winsysroot-style --preserve-ms-arch-notation --output "$XW"
+    r=$?; rm -rf "$tmp" "$DEPS/xwin-tmp"
     [ $r = 0 ] && ls "$XW"/VC/Tools/MSVC/*/lib/x64/libcmt.lib >/dev/null 2>&1 || fail 'xwin: MSVC / Windows SDK nicht geladen / not downloaded'
 fi
 echo '  ok'

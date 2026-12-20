@@ -131,7 +131,7 @@ Checked on 1.4.1 so far:
 ## Requirements
 
 - Windows 10/11 x64, or Linux x64 (SteamOS too) with Wine 9+ or Proton (the game is always built as a Windows program;
-  on Linux it is cross-compiled and runs with Wine: new and not yet tested much, on a Steam Deck not at all, see
+  on Linux it is cross-compiled and runs with Wine: new, tested on a Steam Machine, on a Steam Deck not yet, see
   [`BUILDING.md`](BUILDING.md#linux-wine--proton)),
   and a Vulkan 1.3 GPU (developed on NVIDIA; `VK_EXT_graphics_pipeline_library`, `VK_EXT_extended_dynamic_state3`, `VK_EXT_vertex_input_dynamic_state` and `VK_EXT_depth_clip_control` are used).
 - Your own *Super Mario Odyssey* 1.0.0 (for 1.4.1 also its update) as decrypted game files: an ExeFS and a RomFS folder. No keys or firmware are needed.

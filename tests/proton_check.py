@@ -78,6 +78,9 @@ with tempfile.TemporaryDirectory() as t:
     code, out = run('/x/game.exe', 'a b')
     check('without its runtime: started directly', (code, out.split('\n')[0]), (7, 'proton:Proton 10.0 waitforexitandrun /x/game.exe a b'))
     data = os.path.join(home, '.local', 'share', 'atlas-recomp', 'proton')
+    r = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, %r); import wine; e = {}; wine.log_to(e, "/x/a b.log"); print(e)'
+                        % os.path.dirname(WINE)], env=env, capture_output=True, text=True)
+    check('the game writes its own log', r.stdout.strip(), str({'SMO_LOG_FILE': 'Z:\\x\\a b.log'}))
     check('its folders', out.split('\n')[1], 'data:%s client:%s prefix:' % (data, steam))
     check('the container sees this folder', REPO in out.split('mounts:')[1].split('\n')[0].split(':'), True)
     entry = os.path.join(common, 'SteamLinuxRuntime_sniper', '_v2-entry-point')

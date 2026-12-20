@@ -1,5 +1,16 @@
 [
  {
+  "title": "0.10.1 SteamOS: the installer works",
+  "date": "2026-12-20",
+  "text": "On SteamOS the installer of 0.10.0 stopped before it was done. It is fixed and tested on a real Steam Machine, with online play over Steam.",
+  "items": [
+   "SteamOS: fixed two errors that stopped the installer and the build of the game",
+   "SteamOS: the game log is no longer empty when the game runs with Proton",
+   "Tested on a Steam Machine: 60 fps in three kingdoms, and online play over Steam between Windows and SteamOS. Still not tested on a Steam Deck",
+   "Windows: no changes to the game, but everyone in an online game needs the same version"
+  ]
+ },
+ {
   "title": "0.10 Co-op game modes, shared story & SteamOS",
   "date": "2026-12-20",
   "text": "Play hide and seek, prop hunt or tag online, or roam freely. The story now goes on for everyone, and there is a first version for SteamOS and the Steam Deck.",

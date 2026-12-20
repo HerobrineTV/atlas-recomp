@@ -11,7 +11,8 @@
 # game files.
 #
 #   ATLAS_ACCEPT_LICENCES=1    accept Microsoft's licence without asking (you have read it)
-#   SMO_WINE                   the Wine / Proton runner (tools/wine.py), e.g. "wine" or "umu-run"
+#   SMO_WINE                   the Wine / Proton runner (tools/wine.py), e.g. "wine", "umu-run" or "proton"
+#   ATLAS_ADD_TO_STEAM=1       SteamOS: add the launcher to the Steam library without asking (0: do not)
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO" || exit 1
@@ -71,10 +72,10 @@ for p in python3.13 python3.12 python3.11 python3.10 python3; do
 done
 [ -n "$PY" ] || fail 'Python 3.10+ mit venv fehlt / missing (z. B. / e.g. python3 python3-venv)'
 note "$PY ($("$PY" -V 2>&1))"
-WINE="${SMO_WINE:-}"
-[ -n "$WINE" ] || WINE=$(command -v umu-run || command -v wine || true)
+# SMO_WINE, umu-run, wine, else the Proton Steam installed (tools/wine.py; SteamOS / Steam Deck)
+WINE=$("$PY" tools/wine.py --runner 2>/dev/null || true)
 if [ -n "$WINE" ]; then note "Wine / Proton: $WINE"
-else fail 'Weder Wine noch umu-run gefunden / neither Wine nor umu-run found: Wine 9+ installieren / install Wine 9 or newer'
+else fail 'Weder Proton noch Wine gefunden / neither Proton nor Wine found: in Steam unter Bibliothek > Werkzeuge "Proton Experimental" installieren, oder Wine 9+ / install "Proton Experimental" in Steam (Library > Tools), or Wine 9 or newer'
 fi
 # the launcher window (Avalonia) needs X11's session libraries; every desktop has them, minimal systems (WSL) may not
 for l in libICE.so.6 libSM.so.6 libfontconfig.so.1; do
@@ -207,6 +208,19 @@ Terminal=false
 Categories=Game;
 EOF
     note "Menue-Eintrag / menu entry: $APPS/atlas-recomp.desktop"
+    # SteamOS: into the Steam library, so that the game mode shows it (only when the user wants it)
+    if command -v steamos-add-to-steam >/dev/null 2>&1; then
+        a="${ATLAS_ADD_TO_STEAM:-}"
+        if [ -z "$a" ] && [ -t 0 ]; then
+            printf '  In die Steam-Bibliothek aufnehmen (fuer den Spielmodus)? / Add it to your Steam library (for game mode)? [y/n] '
+            read -r a || a=n
+        fi
+        case "$a" in
+            1|y|Y|j|J) steamos-add-to-steam "$APPS/atlas-recomp.desktop" >/dev/null 2>&1 &&
+                           note 'Steam-Bibliothek: Atlas Recomp hinzugefuegt / added to the Steam library' ||
+                           note 'Steam hat es nicht aufgenommen / Steam did not add it: Spiele > Steam-fremdes Spiel hinzufuegen / Games > Add a Non-Steam Game' ;;
+        esac
+    fi
 fi
 
 say 'Fertig / Done'

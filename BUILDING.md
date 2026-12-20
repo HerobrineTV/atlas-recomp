@@ -52,16 +52,42 @@ testing: reports are welcome.
   Windows, Google's shaderc as built by Silk.NET, NuGet `Silk.NET.Shaderc.Native` 2.23.0, in `deps/shaderc/bin`; LunarG's
   SDK installer does not run under Wine), SDL3 and WebView2. It asks you to accept Microsoft's licence
   (`ATLAS_ACCEPT_LICENCES=1` if you already have), checks every download's SHA-256, and makes `.venv` with your
-  system's Python 3.10+. Your package manager brings Python (with `venv`), Wine 9+ (or umu-launcher), curl, xz, unzip
-  and a Vulkan driver (Mesa or NVIDIA); `libSDL3` is optional (a controller in the launcher).
+  system's Python 3.10+. Your package manager brings Python (with `venv`), Wine 9+ (or umu-launcher, or Proton from
+  Steam), curl, xz, unzip and a Vulkan driver (Mesa or NVIDIA); `libSDL3` is optional (a controller in the launcher;
+  Steam's own copy is used when the system has none).
 - Building by hand: `.venv/bin/python scripts/setup.py --decrypted <folder with your ExeFS and RomFS>`, as on Windows.
 - The runner: `SMO_WINE` (e.g. `wine`, `umu-run` or a full path), else `umu-run` when it is installed (Proton outside
-  Steam; it fetches GE-Proton on its first start), else `wine`. The prefix: `SMO_WINEPREFIX`, else `WINEPREFIX`, else
-  `~/.local/share/atlas-recomp/prefix`. `python tools/wine.py <program.exe> [args]` runs any Windows program that way.
-- Co-op over Steam needs Proton started by Steam: add `Atlas Recomp` (the launcher) to Steam as a non-Steam game and
-  turn Proton on for it. Plain Wine has no Steam client in its prefix.
+  Steam; it fetches GE-Proton on its first start), else `wine`, else the newest Proton Steam has installed, in any of
+  its libraries (`SMO_WINE=proton` takes it even when Wine is there), inside the Steam runtime it was made for when
+  that is installed. The prefix: `SMO_WINEPREFIX`, else `WINEPREFIX`, else `~/.local/share/atlas-recomp/prefix`
+  (Proton: `~/.local/share/atlas-recomp/proton`). `python tools/wine.py <program.exe> [args]` runs any Windows program
+  that way, `--runner` prints what it would use; `python3 tests/proton_check.py` checks the search.
+- Co-op over Steam needs Proton, with Steam running: plain Wine has no Steam client in its prefix. It has not been
+  tried on Linux yet; games on the local network do not need it.
 - The launcher for Linux: `launcher/app/publish.sh` (or `publish.cmd linux` on Windows) with the .NET 10 SDK makes
   `Atlas Recomp`; `tools/dev/pack.py --linux` packs `AtlasRecomp-linux.zip`, which the updater picks on Linux.
+
+### SteamOS and the Steam Deck
+
+Nothing is installed into the system, which SteamOS keeps read-only: all of it lives in the project's folder, the
+prefix and the downloads in your home folder. **Not tested on a Steam Deck yet** (the parts are tested on Ubuntu, with
+Wine and with a stand-in for Proton): reports are welcome.
+
+1. In Steam: Library, Tools, install "Proton Experimental" or a numbered Proton.
+2. Switch to the desktop mode, unpack `AtlasRecomp-linux.zip`, for example into your home folder, and open
+   `Installieren.desktop` (or run `sh Installieren.sh` in Konsole). It asks for Microsoft's licence, and whether to add
+   the launcher to your Steam library, so that the game mode shows it. Leave the launcher's own compatibility setting
+   in Steam off: it is a Linux program and starts Proton by itself.
+3. In the launcher choose your game files and let it build the game; the first build takes a while, keep the charger
+   connected.
+
+On its first start on SteamOS the launcher sets the game to cover the whole screen; on a Steam Deck also the resolution
+scale to 75 % (1440x810, more than its screen shows). Settings has both. In the launcher the controls work like a
+controller, when Steam gives them to it as one (controller layout "Gamepad").
+
+Without a graphics card's driver (a virtual machine, WSL) Vulkan falls back to Mesa's software driver, llvmpipe. The game
+runs there, for tests only: it takes seconds per frame, and some shadows are wrong (dark areas with straight edges, where a
+shadow's box reaches behind the camera). The same draw with the same data is right on an NVIDIA card under Windows.
 
 ## Your game files
 

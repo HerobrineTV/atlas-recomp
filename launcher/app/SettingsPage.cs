@@ -34,7 +34,7 @@ public partial class MainWindow
         setBody = new();
         foreach (var (id, icon, label) in SetSections)
         {
-            var b = new Button { Content = icon + "   " + T(label), Classes = { "side" }, Tag = id };
+            var b = new Button { Content = Sym(icon + "   " + T(label)), Classes = { "side" }, Tag = id };
             b.Click += (_, _) => SettingsView(id);
             setNav.Children.Add(b);
         }

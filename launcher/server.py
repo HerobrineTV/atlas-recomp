@@ -963,12 +963,35 @@ class Game:
         if self.running() and os.name != 'nt':        # Linux: run.py and Wine run in a process group of their own
             import signal
             os.killpg(self.proc.pid, signal.SIGKILL)
+            sys.path.insert(0, os.path.join(REPO, 'tools'))
+            import wine
+            wine.stop()                              # what Proton started outside that group
         elif self.running():
             subprocess.run(['taskkill', '/PID', str(self.proc.pid), '/T', '/F'], capture_output=True)
 
 
 GAME = Game()
+
+
+def first_settings():
+    """SteamOS, before graphics.ini exists: cover the screen (the game mode shows one window at a time); on a Steam Deck
+    draw 1440x810 instead of 1920x1080, still more than its 1280x800 screen shows. Everything can be changed afterwards."""
+    path = os.path.join(CONFIG, 'graphics.ini')
+    if os.name == 'nt' or os.path.exists(path):
+        return
+    sys.path.insert(0, os.path.join(REPO, 'tools'))
+    import wine
+    if wine.steamos() or wine.steam_deck():
+        ini_set(path, '', 'window', 'borderless_fullscreen')
+    if wine.steam_deck():
+        ini_set(path, '', 'resolution_scale', '0.75')
+
+
 use_version(settings()['version'] if any(v['id'] == settings()['version'] and v['built'] for v in versions()) else BASE_VERSION)
+try:
+    first_settings()
+except OSError as e:
+    print('first settings not written: %s' % e)
 
 
 # ---------------------------------------------------------------- first start: the game files and the build

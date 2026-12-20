@@ -348,6 +348,9 @@ got, paid in a shop, lost by a miss; `COOP_MSG_COINS`, reliable), and they add t
 `SMO_WORLD_PICK_AT=<s>:gold|moon|grand:<n>` (TEST) puts the player on n gold coins, moons or multi moons, so that the game
 collects them by itself, and logs the counts on both sides. A multi moon that hangs on its boss is given with
 `Shine::getDirectWithDemo` after 200 frames (one placed with the stage: `appearPopupGrandByBoss`, then `Shine::get`).
+`SMO_WORLD_BOSS_AT=<s>[:fire|:pot]` (TEST, 1.0.0) plays the Luncheon Kingdom's fights: without a word the big boss (its third hit
+comes 25 s after the start, then the player is brought to the multi moon it leaves); `fire` the first boss, its moon, and
+then the multi moon in the pot on the volcano; `pot` only that multi moon.
 
 The log says when a game starts or stops sharing the progress, and why not (`this game shares / does not share the
 session's progress`): a client shares it once it plays the host's file of the host's save.

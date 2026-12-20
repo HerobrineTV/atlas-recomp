@@ -47,7 +47,7 @@ def main():
     tmp = a.out + '.tmp'
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
         for f in files:
-            put(z, os.path.join(REPO, f), 'AtlasRecomp/' + f, f.endswith('.sh'))
+            put(z, os.path.join(REPO, f), 'AtlasRecomp/' + f, f.endswith(('.sh', '.desktop')))
         put(z, exe, 'AtlasRecomp/' + name, True)
     with zipfile.ZipFile(tmp) as z:
         bad = z.testzip()

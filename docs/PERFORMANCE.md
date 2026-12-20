@@ -9,7 +9,7 @@ costs: below 16.7 ms it holds 60, below 10 ms there is room for 100 pictures a s
 `tests\perf_cascade.py <run name> --save <save folder>` (see [DEBUGGING.md](DEBUGGING.md), Speed): a copy of a save warped
 to Cascade Kingdom's start point, `tests\perf_cascade.seq` (stand looking at the waterfall, turn the camera right, run,
 turn the camera left), played at `SMO_SPEED=2` so that the game is not held at 60 and the frame rate shows what the PC
-can do (up to 120). Every 300 frames: frames per second and 1% low, the GPU's own time (`SMO_VK_GPUTIME=1`), the render
+can do (up to 120). Every 300 frames: frames per second and 1% low, the GPU's own time, the render
 thread's batch replay and draw preparation, its CPU time, and how long the game's main thread waited for the render thread.
 
 The heaviest view is the first one: the start point looking at the waterfall, about 1,100 draws and 1,400 descriptor sets
@@ -136,6 +136,27 @@ draws 1920x1080), held at 180. Ryzen 7 5800X, RTX 3090, 2026-12-19, other progra
 
 At the game's normal speed the three heaviest: Lost 56.5 fps on average (1% low 21), Metro 59.7, Moon 58.9 (1% low 21).
 In Lost the render thread's batch replay takes 17 ms at the start point, 11 of them preparing draws; the GPU needs 2 ms.
+The table was measured before the changes of the next section.
+
+### The stutters in Lost and Moon
+
+The game lowers its own resolution (down to 800x450) when its GPU time stamps at the beginning and the end of a frame are
+far apart. The port gave it the time at which the render thread reached them, so a busy processor looked like a busy
+graphics card, and each change of the resolution makes all render targets again: a frame of 30 to 60 ms. Now the end
+stamp is the beginning plus what the GPU really took (the second most of the last four frames, so that a single slow
+frame is no reason; `SMO_VK_GAMETIME=cpu`: as before). Two more changes of the same session: the render thread no longer
+waits for the GPU at every time stamp (`SMO_VK_TS_SYNC=1`: as before), and a draw does not set again what the command
+buffer already holds (topology, vertex layout, texture set, push constants; `SMO_VK_ELIDE=0`: as before).
+
+At the game's normal speed, the same route and PC as above:
+
+| kingdom | average fps, before | now | heaviest window, now | 1% low, now | resolution, now |
+|---|---|---|---|---|---|
+| Lost | 56.5 | 59.8 | 59.2 | 39.5 to 53.5 | always the full one |
+| Moon | 58.9 | 60.0 | 60.0 | at least 48.7 | always the full one |
+| Metro | 59.7 | 60.0 | 60.0 | 45.8 to 53.7 | always the full one |
+
+In Lost one frame of the run was still slow, in Moon and Metro none.
 
 ## Start-up: from the window to the title menu
 

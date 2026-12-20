@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -42,18 +43,31 @@ public partial class MainWindow
     {
         try
         {
-            var dll = new[] { Path.Combine(Repo, "build", "bin", "SDL3.dll") }
+            var dll = !OperatingSystem.IsWindows() ? null : new[] { Path.Combine(Repo, "build", "bin", "SDL3.dll") }
                 .Concat(Directory.Exists(Path.Combine(Repo, "deps")) ? Directory.GetDirectories(Path.Combine(Repo, "deps"), "SDL3-*").Select(d => Path.Combine(d, "lib", "x64", "SDL3.dll")) : [])
                 .FirstOrDefault(File.Exists);
             IntPtr h = IntPtr.Zero;
             if (dll != null ? !NativeLibrary.TryLoad(dll, out h)
-                : OperatingSystem.IsWindows() || (!NativeLibrary.TryLoad("libSDL3.so.0", out h) && !NativeLibrary.TryLoad("libSDL3.so", out h)))
-                return false;                                           // Linux: the system's SDL3 (package libsdl3 / SDL3)
+                : OperatingSystem.IsWindows() || !LinuxSdl().Any(l => NativeLibrary.TryLoad(l, out h)))
+                return false;
             Sdl.Bind(h);
             Sdl.SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");      // read it ourselves; only used while we are active
             return Sdl.Init(0x2000 /* SDL_INIT_GAMEPAD */);
         }
         catch { return false; }
+    }
+
+    /// Linux: the system's SDL3 (package libsdl3 / SDL3), else the one Steam brings (SteamOS).
+    static IEnumerable<string> LinuxSdl()
+    {
+        yield return "libSDL3.so.0";
+        yield return "libSDL3.so";
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        foreach (var root in new[] { ".local/share/Steam", ".steam/root", ".steam/steam" })
+        {
+            var lib = Path.Combine(home, root, "ubuntu12_64", "libSDL3.so.0");
+            if (File.Exists(lib)) yield return lib;
+        }
     }
 
     void PollPad()

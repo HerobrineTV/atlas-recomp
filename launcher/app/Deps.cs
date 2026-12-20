@@ -118,7 +118,7 @@ public partial class MainWindow
             install!.IsEnabled = false;
             later!.IsEnabled = false;
             logBox.IsVisible = logScroll.IsVisible = true;
-            status.Text = "⏳ " + T("Installing…");
+            status.Text = Sym("⏳ " + T("Installing…"));
             var lines = new List<string>();
             void Add(string? l)
             {

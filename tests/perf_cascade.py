@@ -6,7 +6,7 @@
 
 Copies the save (any save of the game; it is only read) to build/perf/<run name>_save, warped to the start of
 WaterfallWorldHomeStage as a world visited before (tools/dev/save_warp.py --visited), and plays
-tests/perf_cascade.seq through scripts/run.py with the sound off (SMO_VOLUME=0), SMO_VK_GPUTIME=1 (the GPU's own time
+tests/perf_cascade.seq through scripts/run.py with the sound off (SMO_VOLUME=0; the log has the GPU's own time
 per frame) and SMO_SPEED=<speed> (TEST ONLY: the refresh clock runs that many times faster, default 2: the game is not held
 at 60 frames per second, so the frame rate measured is what the PC can do, up to 120). The copy is deleted afterwards.
 
@@ -98,7 +98,7 @@ def main():
             raise SystemExit('save_warp failed: ' + (w.stdout + w.stderr).strip()[-300:])
         cmd = [sys.executable, os.path.join(REPO, 'scripts', 'run.py'), a.name, '--exe', 'smo_native.exe', '--seconds', str(a.seconds),
                '--seq', os.path.abspath(a.seq), '--userdata', ud, '--target', T.TARGET,
-               '--env', 'SMO_VOLUME=0', '--env', 'SMO_SEQ_EXIT=1', '--env', 'SMO_SPEED=' + a.speed, '--env', 'SMO_VK_GPUTIME=1']
+               '--env', 'SMO_VOLUME=0', '--env', 'SMO_SEQ_EXIT=1', '--env', 'SMO_SPEED=' + a.speed]
         for e in a.env:
             cmd += ['--env', e]
         subprocess.run(cmd, cwd=REPO, env=dict(os.environ, SMO_VOLUME='0'), stdout=subprocess.DEVNULL)

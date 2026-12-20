@@ -25,7 +25,10 @@ The end of every log has the counts that tell whether a run was healthy:
   (`pass_<n>_<format>.bmp`) and logs every draw of it: programs, blend and depth state, viewport, vertex attributes and
   the texture behind every binding. `SMO_VK_PASSSHOT=<first>-<last>/<step>` does it for several frames
   (`pass_<frame>_<n>_<format>.bmp`), for defects that show in some frames only. `SMO_VK_PASSSHOT_RAW=1` adds the
-  texels as read, for exact values.
+  texels as read, for exact values. `SMO_VK_PASSSHOT_SIZE=<w>x<h>` saves only the passes into targets of that size, for
+  what is made once while a stage loads (a shadow map). `SMO_VK_PASSSHOT_PROG=<n>` logs the constants the fragment stage
+  of program #n reads in those frames.
+- `SMO_VK_D24=0` uses 32-bit float depth where the game asks for 24 bits, as on a GPU without 24-bit depth (AMD).
 - `SMO_VK_DIAG_NODEPTH=1` draws without depth testing (to see whether something is hidden or missing).
 - `SMO_CAPTURE_AT=<frame>[,<frame>...]` presses the Capture button at those frames (the picture goes to the save
   folder's `album`, as when you press F12); `SMO_CAPTURE_GS=<n>` presses it at n frames that drew with a geometry stage
@@ -130,6 +133,13 @@ The end of every log has the counts that tell whether a run was healthy:
   render thread before them, as before 2026-12 (by default they go into its queue in order and the game's main thread goes
   on; see tests/perf_cascade.py below). `SMO_VK_SMPHASH=0` finds a draw's Vulkan samplers by searching the list of all made
   so far, as before 2026-12 (by default a hash of the sampler's 48 bytes).
+  `SMO_VK_GAMETIME=cpu`: the game's GPU time stamps are the times the render thread reached them, so a slow processor makes the
+  game lower its resolution; `SMO_VK_TS_SYNC=1`: the render thread waits for the GPU at each of them; `SMO_VK_ELIDE=0`: every
+  draw sets all of its state again ([PERFORMANCE.md](PERFORMANCE.md), The stutters in Lost and Moon).
+- The GPU's own time is always measured (`SMO_VK_GPUTIME=0` turns it off, and with it the game's real GPU time).
+- `SMO_VK_PASSLOG=<first frame>,<frames>`: for each of those frames one `nvn_vk_pass:` line with the passes, draws and
+  the render thread's time by target size and formats: which part of the picture costs the time, and whether the
+  game lowered its resolution.
 - `tests\perf_cascade.py <run name> --save <save folder>` is the frame-rate benchmark: a copy of the save warped to Cascade
   Kingdom, `tests\perf_cascade.seq` played at `SMO_SPEED=2` (the game is not held at 60, so the frame rate is what the PC
   can do, up to 120), and a table per 300 frames of the frame rate, the GPU's time, the render thread's replay and the

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Atlas Recomp installieren / install
+Comment=Linux, SteamOS: opens a terminal and runs Installieren.sh beside this file
+Exec=sh -c 'f="$1"; f="${f#file://}"; cd "$(dirname "$f")" && sh Installieren.sh; echo; echo "Enter: schliessen / close"; read -r x' install %k
+Icon=system-software-install
+Terminal=true
+Categories=Game;

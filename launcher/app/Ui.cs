@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Avalonia;
@@ -24,16 +25,29 @@ public static class Ui
     public static IBrush Brush(string key) =>
         Application.Current!.TryGetResource(key, null, out var v) && v is IBrush b ? b : Brushes.White;
 
+    /// <summary>The text without a symbol at its start that no font of this system has (Linux without an emoji font would
+    /// draw an empty box). Windows has them all.</summary>
+    public static string Sym(string text)
+    {
+        if (OperatingSystem.IsWindows() || text.Length < 2 || !Rune.TryGetRuneAt(text, 0, out var r) || r.Value < 0x2300) return text;
+        if (!symbols.TryGetValue(r.Value, out var has))
+            symbols[r.Value] = has = FontManager.Current.TryMatchCharacter(r.Value, FontStyle.Normal, FontWeight.Normal,
+                FontStretch.Normal, null, null, out _);
+        var rest = text[r.Utf16SequenceLength..].TrimStart();
+        return has || rest == "" ? text : rest;
+    }
+    static readonly ConcurrentDictionary<int, bool> symbols = new();
+
     public static TextBlock Text(string text, params string[] classes)
     {
-        var t = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
+        var t = new TextBlock { Text = Sym(text), TextWrapping = TextWrapping.Wrap };
         foreach (var c in classes) t.Classes.Add(c);
         return t;
     }
 
     public static Button Btn(string text, string cls, Action onClick)
     {
-        var b = new Button { Content = text };
+        var b = new Button { Content = Sym(text) };
         foreach (var c in cls.Split(' ', StringSplitOptions.RemoveEmptyEntries)) b.Classes.Add(c);
         b.Click += (_, _) => onClick();
         return b;
@@ -59,7 +73,7 @@ public static class Ui
     /// <summary>A small coloured label (good / warn / bad / plain).</summary>
     public static Border Tag(string text, string kind = "")
     {
-        var b = new Border { Classes = { "tag" }, Child = new TextBlock { Text = text } };
+        var b = new Border { Classes = { "tag" }, Child = new TextBlock { Text = Sym(text) } };
         if (kind != "") b.Classes.Add(kind);
         return b;
     }
@@ -138,7 +152,7 @@ public static class Ui
     }
 
     public static Control Spinner(string text) =>
-        H(10, new TextBlock { Text = "⏳", VerticalAlignment = VerticalAlignment.Center }, Text(text, "muted"));
+        H(10, new TextBlock { Text = "⏳", IsVisible = Sym("⏳ x") != "x", VerticalAlignment = VerticalAlignment.Center }, Text(text, "muted"));
 
     public static Control Empty(string text) =>
         new Border { Padding = new Thickness(20, 34), Child = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Classes = { "muted" } } };

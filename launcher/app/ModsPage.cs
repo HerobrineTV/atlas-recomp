@@ -258,10 +258,10 @@ public partial class MainWindow
     {
         foreach (var b in buttons) b.IsEnabled = false;
         status.Classes.Set("bad", false);
-        status.Text = "⏳ " + T("Installing…");
+        status.Text = Sym("⏳ " + T("Installing…"));
         try
         {
-            var r = await B!.Call("mods.install", new { mod, file }, x => status.Text = "⏳ " + x);
+            var r = await B!.Call("mods.install", new { mod, file }, x => status.Text = Sym("⏳ " + x));
             status.Text = "✓ " + T("Installed ({0} files). Active at the next start.", r.D("files"));
             status.Classes.Set("good", true);
             Toast(T("Mod installed"));

@@ -533,7 +533,92 @@ static void world_request_hook(Ctx *c, void (*original)(Ctx *c)) {   /* WorldRes
     }
     original(c);
 }
+/* SMO_WORLD_BOSS_AT=<s>[:fire] (TEST, game version 1.0.0): the boss of the Luncheon Kingdom (BossMagma; fire: the first one,
+ * FireBlower, whose last hit is its own damageOrDie; pot: no boss, the first multi moon), <s> seconds after another
+ * player is near: its fight starts, 25 s later it takes its third hit, and from there on the game's own code runs (its
+ * end, the multi moon that falls, the next scenario); the player is brought to the moon 45 s after the hit. */
+static uint64_t g_bossm, g_bossf;
+static void bossf_init_hook(Ctx *c, void (*original)(Ctx *c)) { uint64_t a = c->x[0]; original(c); if (!g_bossf) g_bossf = a; }
+static void bossm_init_hook(Ctx *c, void (*original)(Ctx *c)) { uint64_t a = c->x[0]; original(c); g_bossm = a; }
+static void boss_test(Ctx *c) {
+    static int at = -2, step, fire, pot; static DWORD t0, hit_t; static uint64_t last, moon; static int frames;
+    if (at == -2) { const char *e = getenv("SMO_WORLD_BOSS_AT"); at = e ? atoi(e) : -1; fire = e && strstr(e, ":fire"); pot = e && strstr(e, ":pot"); }
+    if (at < 0 || step > 6) return;
+    uint64_t ids[8]; float pos[8][3]; DWORD now = GetTickCount();
+    const uint64_t nerves = fire ? 0x7101c64450ull : 0x7101c5ab60ull;   /* its nerves; BossMagma +0x48: hit */
+    const uint64_t boss = fire ? g_bossf : g_bossm;
+    if (step == 0) {
+        if (!t0) { if ((boss || pot) && (getenv("SMO_WORLD_PICK_ALONE") || coop_player_near(ids, pos, 8) > 0)) t0 = now; return; }
+        if (now - t0 < (DWORD)at * 1000) return;
+        if (pot) { step = 5; t0 = now - 16000; return; }
+        static DWORD near_t;                                   /* far from the player the first boss does not run at all */
+        if (fire && !near_t) {
+            static __declspec(align(16)) float w[4];
+            memcpy(w, (const void *)(uintptr_t)gcall(c, D.get_trans, boss, 0, 0, 0), 12); w[0] += 500; w[1] += 100;
+            gcall(c, D.reset_at, coop_player_local(0), (uint64_t)(uintptr_t)w, 0, 0); near_t = now;
+            printf("coop: test boss: the player goes to it (%.0f %.0f %.0f)\n", w[0], w[1], w[2]);
+        }
+        if (fire && now - near_t < 4000) return;
+        uint64_t start = modapi_symbol(fire ? "_ZN10FireBlower20startBattleStartDemoEv" : "_ZN9BossMagma5startEv");
+        if (!start || modapi_symbol("_ZN9BossMagma9exeDamageEv") != 0x710003186cull) { printf("coop: test boss: not this game version\n"); step = 9; return; }
+        printf("coop: test boss: alive %d, the fight starts\n", (int)(gcall(c, F.is_alive, boss, 0, 0, 0) & 1));
+        uint64_t k0 = *(uint64_t *)(uintptr_t)(boss + 144);    /* the first one starts by itself as the player comes: a second start would stop its introduction */
+        if (!fire || (k0 && *(uint64_t *)(uintptr_t)(k0 + 8) == nerves + 0x18)) gcall(c, start, boss, 0, 0, 0);
+        hit_t = t0 = now; step = 1; return;
+    }
+    uint64_t nk = step < 3 ? *(uint64_t *)(uintptr_t)(boss + 144) : 0, nv = nk ? *(uint64_t *)(uintptr_t)(nk + 8) : 0;
+    static uint8_t before[MAX_SHINES]; static uint64_t mn[MAX_SHINES]; static uint8_t ma[MAX_SHINES];
+    for (int i = 0; i < g_nshine; i++) {                       /* every change of a multi moon here: alive, nerve, got, place */
+        if (*(int32_t *)(uintptr_t)(g_shine[i] + 0x1a0) != 2) continue;
+        uint64_t k = *(uint64_t *)(uintptr_t)(g_shine[i] + 144), n = k ? *(uint64_t *)(uintptr_t)(k + 8) : 0;
+        uint8_t al = (uint8_t)(1 + (gcall(c, F.is_alive, g_shine[i], 0, 0, 0) & 1) + 2 * (gcall(c, F.got_shine_actor, g_shine[i], 0, 0, 0) & 1));
+        if (n == mn[i] && al == ma[i]) continue;
+        mn[i] = n; ma[i] = al;
+        const float *q = (const float *)(uintptr_t)gcall(c, D.get_trans, g_shine[i], 0, 0, 0);
+        printf("coop: test boss: multi moon %d: alive %d, got %d, nerve %llx, at %.0f %.0f %.0f (step %d, %d s)\n", i, (al - 1) & 1, (al - 1) >> 1, (unsigned long long)n, q[0], q[1], q[2], step, (int)((now - t0) / 1000));
+    }
+    if (step < 3 && nv != last) { last = nv; printf("coop: test boss: nerve +%llx after %d s\n", (unsigned long long)(nv - nerves), (int)((now - t0) / 1000)); }
+    if (fire && step < 3) {                                    /* the step of its introduction or its end (a nerve state of its own) */
+        static uint64_t was; uint64_t st = *(uint64_t *)(uintptr_t)(boss + (step == 1 ? 0x120 : 0x128)), sk = st ? *(uint64_t *)(uintptr_t)(st + 8) : 0, sn = sk ? *(uint64_t *)(uintptr_t)(sk + 8) : 0;
+        if (sn != was) { was = sn; printf("coop: test boss: scene step %llx after %d s\n", (unsigned long long)sn, (int)((now - t0) / 1000)); }
+    }
+    if (step == 1 && fire && (nv == nerves + 8 || nv == nerves + 0x18) && now - t0 < 150000) hit_t = now;   /* its introduction, with a talk */
+    if (step == 1 && (fire ? now - hit_t > 8000 : now - t0 > 25000)) {
+        printf("coop: test boss: the third hit\n");
+        for (int i = 0; i < g_nshine; i++) before[i] = (uint8_t)(gcall(c, F.is_alive, g_shine[i], 0, 0, 0) & 1);
+        *(int32_t *)(uintptr_t)(boss + (fire ? 0x108 : 0x118)) = fire ? 1 : 2;   /* hits left : hits taken */
+        if (fire) gcall(c, modapi_symbol("_ZN10FireBlower11damageOrDieEv"), boss, 0, 0, 0);
+        else gcall(c, modapi_symbol("_ZN2al8setNerveEPNS_9IUseNerveEPKNS_5NerveE"), boss, nerves + 0x48, 0, 0);
+        t0 = now; step = 2;
+    } else if (step == 2 && now - t0 > 45000) {
+        for (int i = 0; i < g_nshine; i++)                     /* fire: the one that was not there before the last hit */
+            if ((fire ? !before[i] : *(int32_t *)(uintptr_t)(g_shine[i] + 0x1a0) == 2) && !(gcall(c, F.got_shine_actor, g_shine[i], 0, 0, 0) & 1) && (gcall(c, F.is_alive, g_shine[i], 0, 0, 0) & 1)) moon = g_shine[i];
+        printf("coop: test boss: %smoon %s\n", fire ? "" : "multi ", moon ? "is there, the player goes to it" : "NOT there"); step = moon ? 3 : 9;
+    } else if (step == 5 && now - t0 > 15000) {                /* the first multi moon, in the pot on the volcano: placed, hidden until its switch is on */
+        for (int k = 0; k < g_nshine && !moon; k++)
+            if (*(int32_t *)(uintptr_t)(g_shine[k] + 0x1a0) == 2 && !(gcall(c, F.got_shine_actor, g_shine[k], 0, 0, 0) & 1)) moon = g_shine[k];
+        printf("coop: test boss: the multi moon in the pot %s\n", moon ? "is here" : "is NOT here");
+        t0 = now; hit_t = 0; step = moon ? 6 : 9;
+    } else if (step == 6) {                                    /* it runs only with the player near; then what its switch calls */
+        static __declspec(align(16)) float w[4];
+        if (++frames % 3 == 1 && now - t0 < 8000) { memcpy(w, (const void *)(uintptr_t)gcall(c, D.get_trans, moon, 0, 0, 0), 12); w[0] += 300; gcall(c, D.reset_at, coop_player_local(0), (uint64_t)(uintptr_t)w, 0, 0); }
+        if (!hit_t && now - t0 > 6000) {
+            uint64_t k = *(uint64_t *)(uintptr_t)(moon + 144), on = modapi_symbol("_ZN5Shine8onAppearEv");
+            int hidden = k && *(uint64_t *)(uintptr_t)(k + 8) == 0x7101cbe510ull;
+            printf("coop: test boss: %s\n", hidden ? "hidden: its switch goes on" : "not hidden any more"); hit_t = now;
+            if (hidden && on) gcall(c, on, moon, 0, 0, 0);
+        }
+        if (now - t0 > 16000) { fire = 0; frames = 0; step = 3; }
+    } else if (step == 3) {
+        if (gcall(c, F.got_shine_actor, moon, 0, 0, 0) & 1) { printf("coop: test boss: moon collected after %d frames\n", frames); step = fire && frames >= 0 ? 5 : 4; frames = 0; moon = 0; t0 = now; return; }
+        if (++frames > 1200) { const float *q = (const float *)(uintptr_t)gcall(c, D.get_trans, coop_player_local(0), 0, 0, 0); printf("coop: test boss: multi moon NOT collected, the player is at %.0f %.0f %.0f\n", q[0], q[1], q[2]); step = 9; return; }
+        static __declspec(align(16)) float v[4];
+        if (frames % 3 == 1) { memcpy(v, (const void *)(uintptr_t)gcall(c, D.get_trans, moon, 0, 0, 0), 12); gcall(c, D.reset_at, coop_player_local(0), (uint64_t)(uintptr_t)v, 0, 0); }
+    }
+}
 static void world_request_install(void) {
+    if (getenv("SMO_WORLD_BOSS_AT")) modapi_hook_name("_ZN10FireBlower4initERKN2al13ActorInitInfoE", bossf_init_hook);
+    if (getenv("SMO_WORLD_BOSS_AT")) modapi_hook_name("_ZN9BossMagma4initERKN2al13ActorInitInfoE", bossm_init_hook);
     const char *name = "_ZN19WorldResourceLoader33requestLoadWorldHomeStageResourceEii";
     const uint32_t *f = (const uint32_t *)(uintptr_t)modapi_symbol(name);
     WR.destroy = modapi_symbol("_ZN19WorldResourceLoader23tryDestroyWorldResourceEv");
@@ -688,6 +773,7 @@ static void scene_log(void) {                                  /* TEST: which ne
     for (int i = 0; i < 8 && !to; i++) if ((f[i] & 0x7c000000) == 0x14000000) to = (uint64_t)(uintptr_t)(f + i) + ((int64_t)(int32_t)(f[i] << 6) >> 4);
     printf("coop: test pick: scene nerve %llx -> %llx\n", (unsigned long long)((uint64_t)(uintptr_t)f - base), (unsigned long long)(to ? to - base : 0));
 }
+static void boss_test(Ctx *c);
 static void picks_test(Ctx *c, uint64_t file, const char *my_stage) {
     static const char *p; static int read, left, dir, at, kind, up, shown; static DWORD t0, next; static char was[160];
     static uint64_t hold; static int frames; static __declspec(align(16)) float v[4];   /* kept at it until it is collected: far away it was not active */
@@ -1010,7 +1096,7 @@ int coop_world_current(Ctx *c) {                                  /* discord_rpc
 }
 void coop_world_pick_offline(Ctx *c, const char *my_stage) {   /* TEST: SMO_WORLD_PICK_AT without co-op, to compare with */
     uint64_t file = file_of(coop_save_holder());
-    if (file) { g_stage_made = 1; picks_test(c, file, my_stage); }
+    if (file) { g_stage_made = 1; picks_test(c, file, my_stage); boss_test(c); }
 }
 void coop_world_tick(Ctx *c, const char *my_stage) {
     g_stage_made = 1;
@@ -1054,7 +1140,7 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
     if (F.unlock) home_tick(c, file);
     if (SCENARIO_OFF) { story_tick(c, holder, file, my_world, my_stage ? my_stage : ""); story_walk(c, holder, file, my_world, my_stage ? my_stage : ""); }
     if (g_frame % 30 == 0) send_moons(file, my_world);
-    picks_test(c, file, my_stage ? my_stage : "");
+    picks_test(c, file, my_stage ? my_stage : ""); boss_test(c);
     if (g_frame % 300 == 7) {                                      /* all moons every 5 s: one lost or got while loading comes too */
         MoonsMsg m; memset(&m, 0, sizeof m);
         for (int i = 0; i < NMOON; i++) if (got(file, i)) m.bits[i >> 3] |= (uint8_t)(1 << (i & 7));

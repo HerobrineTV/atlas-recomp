@@ -220,7 +220,7 @@ def install(progress=lambda s, **k: None):
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with open(target + '.new', 'wb') as f:
                     f.write(data)
-                if os.name != 'nt' and rel.endswith('.sh'):
+                if os.name != 'nt' and rel.endswith(('.sh', '.desktop')):
                     os.chmod(target + '.new', 0o755)
                 keep = None
                 if os.path.exists(target):

@@ -1,0 +1,18 @@
+# Tells Decomp Buddy (https://decompbuddy.com/developers) about every new release, so that players get it soon.
+# It sends only this repository's address.
+name: Decomp Buddy
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Tell Decomp Buddy
+        run: curl -fsS -X POST https://tanookistudios.com/api/decomp-ping -d "repo=https://github.com/${{ github.repository }}" || true

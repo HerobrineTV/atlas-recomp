@@ -1,6 +1,6 @@
 """Updates of Atlas Recomp itself (launcher, tools, runtime sources), from the Releases of the project's GitHub repository.
 
-A release carries AtlasRecomp.zip (tools/dev/pack.py makes it; every file sits under AtlasRecomp/). Updating:
+A release carries AtlasRecomp-windows.zip (tools/dev/pack.py makes it; every file sits under AtlasRecomp/). Updating:
   1. the zip is downloaded into launcher/data/update/ and checked: against the SHA-256 GitHub lists for it (when it does),
      every entry's CRC, every file under AtlasRecomp/, and its launcher/version.txt must name the release's version.
      Nothing of the installation is touched before all of that passed;
@@ -120,7 +120,7 @@ def check_at_start(enabled=True):
 
 
 def _ours(name):
-    """The release zip for this system: AtlasRecomp.zip (Windows) or AtlasRecomp-linux.zip (tools/dev/pack.py --linux)."""
+    """The release zip for this system: AtlasRecomp-windows.zip (Windows; AtlasRecomp.zip up to 0.10.1) or AtlasRecomp-linux.zip (tools/dev/pack.py --linux)."""
     return name.endswith('.zip') and (('linux' in name) == (os.name != 'nt'))
 
 

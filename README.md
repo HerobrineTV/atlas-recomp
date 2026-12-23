@@ -1,11 +1,15 @@
 # Atlas Recomp
 
-An unofficial fan project (repository folder: `smo-recomp`): a **static recompilation** of *Super Mario Odyssey* (version 1.0.0, and its 1.4.1 update) from the Nintendo Switch to a
-native Windows x64 program, with its own runtime and a Vulkan renderer.
+[![Listed on Decomp Buddy](https://decompbuddy.com/badge.svg)](https://decompbuddy.com/games/super-mario-odyssey-atlas-recomp-nintendo-switch)
+
+[![Install With Decomp Buddy](https://decompbuddy.com/install-button.svg)](https://decompbuddy.com/games/super-mario-odyssey-atlas-recomp-nintendo-switch?install)
+
+An unofficial fan project: a **static recompilation** of *Super Mario Odyssey* (version 1.0.0, and its 1.4.1 update)
+for **Windows and Linux (SteamOS too)**, with **online multiplayer over Steam**, **mod support** and a **modding API**.
 
 It is **not an emulator**: there is no CPU interpreter and no JIT. The game's AArch64 machine code is translated to C
 ahead of time and compiled for the PC; the console's system libraries, graphics API, audio, video, input and file
-system are re-implemented by this project's runtime.
+system are re-implemented by this project's runtime, with a Vulkan renderer.
 
 > **This repository contains no game code, no game assets, no keys and no firmware, and it decrypts nothing.**
 > You need your own legally obtained copy of the game (1.0.0; for 1.4.1 also its update) as already decrypted game
@@ -15,13 +19,121 @@ system are re-implemented by this project's runtime.
 > Unofficial fan project, not affiliated with or endorsed by Nintendo. *Super Mario Odyssey* is named only to say which
 > game this works with: bring your own copy.
 
-**Multiplayer (in progress):** Multiplayer uses Valve's public Steamworks test app (AppID 480, "Spacewar") for lobbies and
+![Two players in co-op, the other one with the name above them](docs/screenshots/coop-cap-kingdom.jpg)
+
+**Contents:** [Features](#features) · [Install](#install) · [Multiplayer](#multiplayer) · [Mods and the modding API](#mods-and-the-modding-api) · [Status](#status-december-2026) · [How it works](#how-it-works) · [Building by hand](#building-by-hand)
+
+## Features
+
+- **Online multiplayer over Steam:** co-op in the same level with a shared save, and the game modes hide and seek,
+  prop hunt, tag and free roam. It also works on the local network without Steam. See [Multiplayer](#multiplayer).
+- **Mod support:** a mod browser for GameBanana in the launcher, mods that replace game files (RomFS) and Switch code
+  mods converted for the PC. See [Mods and the modding API](#mods-and-the-modding-api).
+- **A modding API:** write your own code mods in C or C++ that hook the game's functions, read input and run every frame.
+- **60 fps** paced like the console, more pictures a second with frame generation (NVIDIA RTX 30 and later) or the
+  experimental engine interpolation, higher render resolutions, a window or fullscreen.
+- **Controls:** keyboard and mouse (every key can be changed) or any pad, with rumble and gyro.
+- **A launcher** that installs what the build needs, builds the game once, updates itself from this repository's
+  releases, and has a save editor with backups and all settings.
+- **Overlays in the game's own style:** pop-ups, the F1 menu (amiibo, performance, settings), the key overview and
+  name tags, drawn at run time from the game's own textures, fonts and menu sounds read from your files.
+
+## Install
+
+### What you need
+
+| | |
+|---|---|
+| **System** | Windows 10/11 x64, or Linux x64 / SteamOS with Wine 9+ or Proton |
+| **Graphics card** | Vulkan 1.3 (developed on NVIDIA; also tested on the Steam Machine's AMD graphics) |
+| **Free space** | about 10 GB for the program, its tools and the built game (measured on the Steam Machine with 1.0.0), besides your game files |
+| **Internet** | for the installer, which downloads the build tools |
+| **Your game files** | one folder with your own, already decrypted copy of *Super Mario Odyssey* **1.0.0**, laid out as below |
+
+You choose **one folder** in the launcher. It must contain both of these:
+
+```
+My game files/
+  ExeFS/      the files main, sdk and subsdk0
+  RomFS/      the folders ObjectData, StageData, SystemData, ...
+```
+
+No keys, no firmware or other system files are needed. The 1.4.1 update is optional: put both versions into the same
+folder, as `1_0_0/ExeFS`, `1_0_0/RomFS`, `1_4_1/ExeFS` and `1_4_1/RomFS`.
+
+### Windows
+
+1. Download the Windows zip from the [latest release](https://github.com/HerobrineTV/atlas-recomp/releases/latest):
+   `AtlasRecomp-windows.zip` (up to version 0.10.1 it is called `AtlasRecomp.zip`). Unpack all of it into a folder you
+   can write to, not into `Program Files`.
+2. Run **`Installieren.cmd`** in the unpacked `AtlasRecomp` folder. It installs the build tools and asks once how to get
+   Microsoft's C library: press **1** (about 70 MB; you accept Microsoft's licence with it). Click "Yes" when Windows
+   asks for admin rights.
+3. The launcher **`Atlas Recomp.exe`** opens. Choose the folder with your game files and press **Check and build**. This happens
+   once and takes about 4 to 5 minutes on a 16-thread PC, longer with fewer cores.
+4. Press **LET'S GO**. From now on just start `Atlas Recomp.exe`.
+
+### Linux
+
+1. Install Python 3.10+ (with `venv`), Wine 9+ (or umu-launcher, or Proton from Steam), curl, xz, unzip and a Vulkan
+   driver with your package manager.
+2. Download `AtlasRecomp-linux.zip` from the
+   [latest release](https://github.com/HerobrineTV/atlas-recomp/releases/latest) and unpack it.
+3. Run **`sh Installieren.sh`** in the unpacked `AtlasRecomp` folder. It fetches the build tools and
+   asks you to accept Microsoft's licence for its C library.
+4. The launcher **`Atlas Recomp`** opens. Choose the folder with your game files, press **Check and build** (once), then
+   **LET'S GO**. From now on just start `Atlas Recomp`.
+
+### SteamOS (Steam Machine, Steam Deck)
+
+1. In Steam: Library, Tools, install "Proton Experimental" or a numbered Proton.
+2. Switch to the desktop mode, download `AtlasRecomp-linux.zip` from the
+   [latest release](https://github.com/HerobrineTV/atlas-recomp/releases/latest) and unpack it into your home folder.
+3. Open **`Installieren.desktop`** in the unpacked `AtlasRecomp` folder. It asks for Microsoft's licence and whether to
+   add the launcher to your Steam library.
+4. In the launcher choose the folder with your game files, press **Check and build** (once), then **LET'S GO**. The first
+   start of the game takes several minutes, because its shaders are prepared.
+
+Tested on a Steam Machine in the desktop mode, on a Steam Deck not yet. More in
+[`BUILDING.md`](BUILDING.md#steamos-and-the-steam-deck).
+
+### Updates
+
+At its start the launcher looks for a new release and offers "Update now". Your saves, settings, mods and the built
+game's settings stay. After an update the launcher offers to build the game again when its code has changed.
+
+## Multiplayer
+
+Host or join over Steam or the local network, from **Online** in the title menu or F4:
+
+- **Co-op:** everyone plays their own character in the same level, with the host's save shared and your own kept safe.
+  The story, moons, coins (purple and gold), broken objects, checkpoint flags and the Odyssey are shared; everyone
+  follows the host to another kingdom.
+- **Game modes:** hide and seek, prop hunt, tag and free roam, with a host menu in the game.
+- **Steam:** invite friends, open a public or a private game, with a password if you like. Windows and SteamOS play
+  together (tested both ways). On Linux, Steam games need Proton with Steam running.
+- Everyone needs the same version of Atlas Recomp and of the game, and the same mods; the game says what differs.
+
+Multiplayer uses Valve's public Steamworks test app (AppID 480, "Spacewar") for lobbies and
 networking. This project has no Steam app of its own and is not affiliated with or endorsed by Valve. Steam will show
 you as playing "Spacewar". This will be removed upon request by Valve. See [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 
-## Screenshots
+## Mods and the modding API
 
-The launcher, `Atlas Recomp.exe` (the pictures show only the project's own window; nothing of the game):
+| Kind | What it changes | How |
+|---|---|---|
+| **File mods (RomFS)** | models, textures, levels, texts, interface, sounds | install from GameBanana in the launcher (Mods), or put a folder into `mods/`; see [content mods](docs/modding/content-mods.md) |
+| **Switch code mods (exefs)** | the game's code | converted for the PC when you install them; not every mod works, see [Switch code mods](docs/modding/switch-code-mods.md) |
+| **Your own code mods (DLL)** | game logic, input, new features | the modding API: one header, [`smo_modapi.h`](modding/include/smo_modapi.h), and `modding\build_mod.cmd` |
+
+The launcher switches mods on and off and sets their order. With the API a mod hooks or calls any function of the game,
+by address or by name, gets a callback every frame and for every controller poll, and shows messages in the game. Start
+with the [modding guide](docs/modding/README.md), the [API reference](docs/modding/api-reference.md) and the
+[examples](docs/modding/examples.md).
+
+## The launcher
+
+The pictures show only the project's own window:
 
 | | |
 |---|---|
@@ -30,24 +142,11 @@ The launcher, `Atlas Recomp.exe` (the pictures show only the project's own windo
 | ![Display settings](docs/screenshots/launcher-display.jpg) | ![Graphics settings](docs/screenshots/launcher-graphics.jpg) |
 | **Display:** window or fullscreen, render resolution, VSync, frame generation, engine interpolation, the performance overlay | **Graphics:** renderer, texture filtering, shader handling, a profile for weak GPUs, the graphics card |
 
-## What you get
-
-- **The game as a native Windows program**, built on your PC from your own copy: 60 fps paced like the console, more
-  pictures a second with frame generation (NVIDIA RTX 30 and later) or the experimental engine interpolation, higher
-  render resolutions, Vulkan, a window or fullscreen, keyboard and mouse (every key can be changed) or any pad.
-- **A launcher** that installs what the build needs, builds the game once (its first build takes about 4 to 5 minutes
-  on a 16-thread PC, longer with fewer cores; a little more when the game files are on another drive, as they are
-  copied), updates itself from this repository's releases, and has a save editor with backups, a mod browser
-  (GameBanana: files that replace game data, and Switch code mods converted for the PC) and all settings.
-- **Co-op (in progress):** host or join over Steam or the local network; everyone plays their own character in the
-  same level, with the host's save shared and your own kept safe. Moons, coins (purple and gold), broken objects and
-  checkpoint flags are shared; everyone follows the host to another kingdom. See [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
-- **Overlays in the game's own style:** pop-ups, the F1 menu (amiibo, performance, settings), the key overview and
-  name tags, drawn at run time from the game's own textures, fonts and menu sounds read from your files.
-
 ## Status (December 2026)
 
-Early, not finished: played by hand up to Cascade Kingdom's first checkpoint, the start checked with scripted input.
+The game is playable: all 17 kingdoms load and run, and the story's states from the Cap Kingdom to the Darker Side were
+gone through in co-op tests with test tools that jump from one to the next. **Nobody has played it from start to finish
+in one go yet**, so expect bugs; reports are welcome.
 What is written here was measured on the development PC (Windows 11, RTX 4090); where something was not checked, it
 says so. The table is version 1.0.0; the 1.4.1 update builds and runs too, and what was checked on it is listed
 [below](#the-141-update).
@@ -57,7 +156,8 @@ says so. The table is version 1.0.0; the 1.4.1 update builds and runs too, and w
 | Boot → title screen → file select | works |
 | New game → prologue → Cap Kingdom → Bonneton → into Top-Hat Tower, up to Mario's first capture (a frog) | plays with scripted input: `tests/run_cap_kingdom.py` checks 13 checkpoints against the game's own state, from an empty save, without a crash (5 of 5 runs passed; 42,409 frames in the last) |
 | Cap Kingdom → Cascade Kingdom, up to its first checkpoint | played by hand with an Xbox One controller; no scripted check yet |
-| Other kingdoms | not played. Loaded from a copy of a save made to start there (`tools/dev/save_warp.py`): Metro Kingdom (daytime) and Ruined Kingdom (arrival, with its lightning) load and run at 60 fps once loaded, with 0 Vulkan call failures and 0 operations not implemented |
+| Kingdoms | all 17 load and run. Average with the frame limit raised to 180 fps, at the start point with a turning camera, 1920x1080: 72 (Moon Kingdom) to 174 fps (Cloud Kingdom), the heaviest spot 54 fps (Lost Kingdom). At the normal 60 fps target the three heaviest hold 59.7 (Metro), 58.9 (Moon) and 56.5 fps (Lost). Not played from start to finish by hand |
+| Steam Machine | about 60 fps in Cascade, Sand and Metro Kingdom (SteamOS, Proton) |
 | Renderer | Vulkan. **Every shader stage in the game's shader archives translates and compiles** (Maxwell machine code → GLSL → SPIR-V), checked offline by `tests/check_all_shaders.py`: 27,228 of 27,228 distinct stages (7,292 vertex, 19,865 fragment, 3 geometry, 68 compute). The structured control flow of the translator was checked against its reference form on the GPU: 1,519 of 1,519 stages equal over 6.2 million invocations. 0 Vulkan call failures and 0 dropped command lists in the scripted run. No single-frame flashes: 0 frames with a flash in captures of every frame while the camera pans in Cascade Kingdom (2 to 9 in 361 before the fix: draws that read vertices past the range the game declared) |
 | Geometry stages | the Ruined Kingdom's lightning: 657 draws in a run. Measured on the GPU: each draw's 31 line segments become 392-507 line primitives; read back from the scene buffer, a bolt adds 3 to 85 (peaks up to 752) to the brightness of about 3,000 pixels, over 1.7 behind it, before the game draws its clouds over it |
 | Compute images, indirect draws and dispatches | implemented (image loads, stores and atomics, `nvnCommandBufferBindImage`; `DrawElementsIndirect`, `DispatchComputeIndirect`); no scene tried so far uses them, so they are not checked in play |
@@ -72,7 +172,7 @@ says so. The table is version 1.0.0; the 1.4.1 update builds and runs too, and w
 | Controllers | keyboard, XInput, and any pad through SDL3 (hot-plug, 8 players, remapping file, rumble, gyro): passes its automated tests with virtual devices (51 of 51); played by hand with an Xbox One controller; other physical pads not tried |
 | Save data | journalled like the console's (two-phase commit); the game's autosave and Resume work |
 | Speed | How many frames the PC could make: the Cascade Kingdom benchmark of [docs/PERFORMANCE.md](docs/PERFORMANCE.md) runs the game at double speed and reaches about 114 fps on average, the heaviest view about 94-102 fps (development PC). In play: 60 fps, paced to a 60 Hz clock. At Cascade Kingdom's first checkpoint 59.8-60.0 fps in every 300-frame window for two minutes (1% lows 52.7-57.4 fps), also while a web browser keeps most of a CPU core busy and two or four more processes each keep one busy (`tools/dev/cpuload.py`); before, the browser alone brought it to 56.4-59.8 fps per window. Scripted Cap Kingdom run, with a screenshot every 300 frames: 59.5 fps on average once play begins, 59.4-59.7 in Bonneton, 59.0-59.6 in Top-Hat Tower; lowest 48.6 while the tower stage loads (before: 26-42 fps until Cappy joins, then about 13). Measured on the development PC only |
-| Online | not available (the network services answer as an offline console) |
+| Online | multiplayer over Steam and the local network ([docs/MULTIPLAYER.md](docs/MULTIPLAYER.md)). The game's own online services are not available (they answer as an offline console) |
 | amiibo | F1, or both stick buttons on a pad (`controllers.ini` `[hotkeys]`), opens a menu drawn like the game's pause menu, from the game's own layout textures, fonts and texts: the 91 amiibo the game has names for, in its language. The game waits while it is open; A puts the chosen amiibo on a virtual NFC reader, and if the game is waiting for one (its amiibo mode, the amiibo NPC's prompt) → is held for you until it has read it. Checked in Cascade Kingdom with scripted input: Mario (the game runs its invincibility help), Peach (a Life-Up Heart), Bowser (its coin help), Luigi (coins); chosen in the game's own pause menu, the amiibo waits on the reader until → is held. The amiibo NPC's prompt was not tried |
 
 ### The 1.4.1 update
@@ -120,40 +220,25 @@ Checked on 1.4.1 so far:
 - Play with other physical controllers (PlayStation, Switch Pro), other GPUs (AMD, Intel).
 - 1.4.1: checks of what the update adds (Balloon World, the Snapshot Mode filters, the Labo VR mode) and of the amiibo
   menu.
-- Co-op (see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md)): sessions, the shared save, the other players in the level and
-  the shared world (moons, coins, broken objects, checkpoint flags) work; still to come are the Odyssey's state,
-  notices for missing mods and other versions, and game modes such as hide and seek.
-- A shorter first build when the game files are on another drive (reading them in place instead of copying them).
+- A map editor in the launcher ([issue 1](https://github.com/HerobrineTV/atlas-recomp/issues/1)).
 - Engine interpolation as a third choice next to frame generation: more than 60 really rendered pictures with the
   logic at 60, so the game's speed is unchanged ([docs/INTERPOLATION.md](docs/INTERPOLATION.md): the analysis and the plan).
 - Switch code mods: exlaunch mods, mods with several modules, other game versions.
 
-## Requirements
+## Building by hand
 
-- Windows 10/11 x64, or Linux x64 (SteamOS too) with Wine 9+ or Proton (the game is always built as a Windows program;
-  on Linux it is cross-compiled and runs with Wine: new, tested on a Steam Machine, on a Steam Deck not yet, see
-  [`BUILDING.md`](BUILDING.md#linux-wine--proton)),
-  and a Vulkan 1.3 GPU (developed on NVIDIA; `VK_EXT_graphics_pipeline_library`, `VK_EXT_extended_dynamic_state3`, `VK_EXT_vertex_input_dynamic_state` and `VK_EXT_depth_clip_control` are used).
-- Your own *Super Mario Odyssey* 1.0.0 (for 1.4.1 also its update) as decrypted game files: an ExeFS and a RomFS folder. No keys or firmware are needed.
-- [LLVM/clang 9.0.0](https://releases.llvm.org/), Microsoft's C runtime and Windows SDK 10.0.19041 (through [xwin](https://github.com/Jake-Shadle/xwin), about 70 MB, or the Visual Studio 2019 Build Tools), the [Vulkan SDK](https://vulkan.lunarg.com/) 1.4, [SDL3](https://github.com/libsdl-org/SDL) 3.4.18, the [WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2) (for Help in the game window; the WebView2 Runtime is part of Windows 11), Python 3.13.
+The installer ([Install](#install)) does all of this for you. It gets every tool from its official source and checks every
+direct download against its SHA-256: [LLVM/clang 9.0.0](https://releases.llvm.org/), Microsoft's C runtime and Windows SDK 10.0.19041 (through
+[xwin](https://github.com/Jake-Shadle/xwin), about 70 MB, or the Visual Studio 2019 Build Tools), the
+[Vulkan SDK](https://vulkan.lunarg.com/) 1.4 (on Linux its headers and shaderc), [SDL3](https://github.com/libsdl-org/SDL) 3.4.18, the
+[WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2) (for Help in the game window; the WebView2 Runtime is
+part of Windows 11) and Python 3.13 (on Linux your system's Python 3.10+).
 
-## Building and running
-
-**The easy way:** run `Installieren.cmd`. It installs what the build needs, each from its official source (Python 3.13
-from python.org; the Vulkan SDK through winget; Microsoft's C runtime and Windows SDK through xwin or the Visual Studio
-2019 Build Tools, as you choose: it asks you to accept Microsoft's licence for them; LLVM 9 from releases.llvm.org,
-SDL3 and the WebView2 SDK from their releases; every direct download checked against its SHA-256), then opens the
-launcher, `Atlas Recomp.exe` (a window of its own: `launcher/app`, built with `launcher\app\publish.cmd` and the .NET 10
-SDK; its work is done by `launcher/backend.py`). On its first start choose the folder with your own
-decrypted game files (an ExeFS and a RomFS folder): the launcher builds the game from them on your PC (once; it takes a
-while) and then starts it. A Windows font stands in for the console's system fonts (the game draws its own texts with
-its own fonts).
-
-**On Linux:** run `sh Installieren.sh` (it checks for Python 3.10+, Wine, umu-run or Steam's Proton, curl and friends, which come
-from your system, and fetches the rest like the Windows installer: clang 9, xwin, the Vulkan headers and
-shaderc for Windows, SDL3, WebView2), then the launcher `Atlas Recomp` opens. The game builds with the same steps, as a
-Windows program, and starts with Wine or Proton. For SteamOS see
-[`BUILDING.md`](BUILDING.md#steamos-and-the-steam-deck).
+The game is always built as a Windows program; on Linux it is cross-compiled and runs with Wine or Proton
+([`BUILDING.md`](BUILDING.md#linux-wine--proton)). The renderer uses `VK_EXT_graphics_pipeline_library`,
+`VK_EXT_extended_dynamic_state3`, `VK_EXT_vertex_input_dynamic_state` and `VK_EXT_depth_clip_control`. A Windows font
+stands in for the console's system fonts (the game draws its own texts with its own fonts). The launcher is
+`launcher/app` (built with `launcher\app\publish.cmd` and the .NET 10 SDK); its work is done by `launcher/backend.py`.
 
 **Updates:** at its start the launcher asks this repository's GitHub Releases for the newest version (Settings → Info
 turns that off; "Check for updates" there looks at any time). A newer one is shown with its release notes; "Update now"

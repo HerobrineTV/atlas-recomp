@@ -62,8 +62,8 @@ testing: reports are welcome.
   that is installed. The prefix: `SMO_WINEPREFIX`, else `WINEPREFIX`, else `~/.local/share/atlas-recomp/prefix`
   (Proton: `~/.local/share/atlas-recomp/proton`). `python tools/wine.py <program.exe> [args]` runs any Windows program
   that way, `--runner` prints what it would use; `python3 tests/proton_check.py` checks the search.
-- Co-op over Steam needs Proton, with Steam running: plain Wine has no Steam client in its prefix. It has not been
-  tried on Linux yet; games on the local network do not need it.
+- Co-op over Steam needs Proton, with Steam running: plain Wine has no Steam client in its prefix. Tested
+  between Windows and SteamOS, both ways; games on the local network do not need it.
 - The launcher for Linux: `launcher/app/publish.sh` (or `publish.cmd linux` on Windows) with the .NET 10 SDK makes
   `Atlas Recomp`; `tools/dev/pack.py --linux` packs `AtlasRecomp-linux.zip`, which the updater picks on Linux.
 

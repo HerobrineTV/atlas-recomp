@@ -23,7 +23,7 @@ import zipfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(REPO, 'build', 'test', 'updater')
 EXE = 'Atlas Recomp.exe' if os.name == 'nt' else 'Atlas Recomp'
-ASSET = 'AtlasRecomp.zip' if os.name == 'nt' else 'AtlasRecomp-linux.zip'
+ASSET = 'AtlasRecomp-windows.zip' if os.name == 'nt' else 'AtlasRecomp-linux.zip'
 
 OLD_PROGRAM = {'launcher/version.txt': '0.6.9', 'launcher/server.py': '# old server', 'README.md': 'old readme',
                EXE: 'old exe'}

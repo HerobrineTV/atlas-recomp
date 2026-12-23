@@ -1,9 +1,10 @@
 """Packs Atlas Recomp for others into a zip: every file git tracks or would track (nothing it ignores: no .venv, no build,
 no game files, no local paths) plus the launcher window "Atlas Recomp.exe" (launcher/app/publish.cmd makes it).
 
-    python tools/dev/pack.py [--out <zip>]          default: AtlasRecomp.zip next to the repository folder
+    python tools/dev/pack.py [--out <zip>]          default: AtlasRecomp-windows.zip next to the repository folder
     python tools/dev/pack.py --linux                AtlasRecomp-linux.zip with "Atlas Recomp" (publish.cmd linux)
 
+The names say which system a zip is for: Decomp Buddy offers a release by them, the updater looks for "linux".
 Runs tools/dev/check_clean.py first and stops when it finds anything.
 """
 import argparse
@@ -31,7 +32,7 @@ def main():
     ap.add_argument('--linux', action='store_true', help='the Linux package: AtlasRecomp-linux.zip with "Atlas Recomp" '
                     '(launcher/app/publish.cmd linux)')
     a = ap.parse_args()
-    a.out = a.out or os.path.join(os.path.dirname(REPO), 'AtlasRecomp-linux.zip' if a.linux else 'AtlasRecomp.zip')
+    a.out = a.out or os.path.join(os.path.dirname(REPO), 'AtlasRecomp-linux.zip' if a.linux else 'AtlasRecomp-windows.zip')
     name = 'Atlas Recomp' if a.linux else 'Atlas Recomp.exe'
     if subprocess.run([sys.executable, os.path.join(REPO, 'tools', 'dev', 'check_clean.py')], cwd=REPO).returncode:
         sys.exit('check_clean found something: nothing packed')

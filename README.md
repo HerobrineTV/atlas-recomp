@@ -12,8 +12,8 @@ ahead of time and compiled for the PC; the console's system libraries, graphics 
 system are re-implemented by this project's runtime, with a Vulkan renderer.
 
 > **This repository contains no game code, no game assets, no keys and no firmware, and it decrypts nothing.**
-> You need your own legally obtained copy of the game (1.0.0; for 1.4.1 also its update) as already decrypted game
-> files (an ExeFS and a RomFS folder).
+> You need one thing of your own: a folder with your legally obtained copy of the game, version 1.0.0, as already
+> decrypted game files.
 > Everything derived from them is generated on your PC, from your files, under `build/`, and never leaves it.
 >
 > Unofficial fan project, not affiliated with or endorsed by Nintendo. *Super Mario Odyssey* is named only to say which
@@ -48,9 +48,9 @@ system are re-implemented by this project's runtime, with a Vulkan renderer.
 | **Graphics card** | Vulkan 1.3 (developed on NVIDIA; also tested on the Steam Machine's AMD graphics) |
 | **Free space** | about 10 GB for the program, its tools and the built game (measured on the Steam Machine with 1.0.0), besides your game files |
 | **Internet** | for the installer, which downloads the build tools |
-| **Your game files** | one folder with your own, already decrypted copy of *Super Mario Odyssey* **1.0.0**, laid out as below |
+| **Your game files** | **one folder**: your own, already decrypted copy of *Super Mario Odyssey* **1.0.0**, laid out as below. Nothing else |
 
-You choose **one folder** in the launcher. It must contain both of these:
+You choose this one folder in the launcher's folder picker. It can have any name and be anywhere. Inside it:
 
 ```
 My game files/
@@ -58,14 +58,14 @@ My game files/
   RomFS/      the folders ObjectData, StageData, SystemData, ...
 ```
 
-No keys, no firmware or other system files are needed. The 1.4.1 update is optional: put both versions into the same
-folder, as `1_0_0/ExeFS`, `1_0_0/RomFS`, `1_4_1/ExeFS` and `1_4_1/RomFS`.
+That is all: no second game version, no update, no keys, no firmware, no BIOS and no other system file. (`sdk` and
+`subsdk0` are part of the game's own ExeFS.) If you would like to play the 1.4.1 update as well, see
+[The 1.4.1 update](#the-141-update).
 
 ### Windows
 
 1. Download the Windows zip from the [latest release](https://github.com/HerobrineTV/atlas-recomp/releases/latest):
-   `AtlasRecomp-windows.zip`. Unpack all of it into a folder you
-   can write to, not into `Program Files`.
+   `AtlasRecomp-windows.zip`. Unpack all of it into a folder you can write to, not into `Program Files`.
 2. Run **`Installieren.cmd`** in the unpacked `AtlasRecomp` folder. It installs the build tools and asks once how to get
    Microsoft's C library: press **1** (about 70 MB; you accept Microsoft's licence with it). Click "Yes" when Windows
    asks for admin rights.
@@ -177,7 +177,9 @@ says so. The table is version 1.0.0; the 1.4.1 update builds and runs too, and w
 
 ### The 1.4.1 update
 
-With your update package, the same sources build the game as the update leaves it (`--target 1.4.1`, beside 1.0.0).
+Optional, not needed to play. With the update's files the same sources build the game as the update leaves it, beside
+1.0.0, which that build needs too: put both into your one folder, as `1_0_0/ExeFS`, `1_0_0/RomFS`, `1_4_1/ExeFS` and
+`1_4_1/RomFS`, and the launcher builds both (by hand: `--target 1.4.1`).
 Checked on 1.4.1 so far:
 
 | Area | State |

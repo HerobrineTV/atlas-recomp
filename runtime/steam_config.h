@@ -24,6 +24,6 @@
 #define STEAM_LOBBY_KEY_PROJECT "smorc_project"
 #define STEAM_LOBBY_PROJECT     "smo-recomp-coop-7f3a9c"  /* our project key: random suffix so no other program has it */
 #define STEAM_LOBBY_KEY_VERSION "smorc_version"
-#define STEAM_NET_PROTOCOL      3                    /* raise on every change of what the players send each other */
+#define STEAM_NET_PROTOCOL      4                    /* raise on every change of what the players send each other */
 
 #endif

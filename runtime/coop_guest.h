@@ -59,6 +59,7 @@ void coop_enemy_take(uint64_t actor);               /* this game runs the enemy 
 void coop_enemy_tick(Ctx *c);                       /* every frame, from the player's movement */
 void coop_enemy_message(uint64_t from, int type, const uint8_t *data, uint32_t size);   /* network thread */
 int  coop_enemy_index(uint64_t actor);
+uint64_t coop_enemy_actor(int i);                   /* the shared enemy of that number, 0 = none */
 /* coop_prop.c */
 void coop_prop_install(void);
 void coop_prop_scene_begin(void);

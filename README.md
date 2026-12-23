@@ -64,7 +64,7 @@ folder, as `1_0_0/ExeFS`, `1_0_0/RomFS`, `1_4_1/ExeFS` and `1_4_1/RomFS`.
 ### Windows
 
 1. Download the Windows zip from the [latest release](https://github.com/HerobrineTV/atlas-recomp/releases/latest):
-   `AtlasRecomp-windows.zip` (up to version 0.10.1 it is called `AtlasRecomp.zip`). Unpack all of it into a folder you
+   `AtlasRecomp-windows.zip`. Unpack all of it into a folder you
    can write to, not into `Program Files`.
 2. Run **`Installieren.cmd`** in the unpacked `AtlasRecomp` folder. It installs the build tools and asks once how to get
    Microsoft's C library: press **1** (about 70 MB; you accept Microsoft's licence with it). Click "Yes" when Windows

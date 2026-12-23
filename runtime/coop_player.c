@@ -42,22 +42,26 @@ typedef struct {                                            /* COOP_MSG_PLAYER_S
     char     anim[40];                                      /* PlayerAnimator: the animation, */
     char     sub[32], upper[32];                            /*   the sub and upper body animations ("" = none), */
     float    weights[6], rate;                              /*   the blend of the running animations and the speed */
-    float    cap_pos[3], cap_quat[4];                       /* Cappy when thrown (ST_CAP) */
+    float    cap_pos[3], cap_quat[4];                       /* Cappy when thrown (ST_CAP), or on the capture and
+                                                             * relative to its joint (ST_CAP_WORN), */
+    float    cap_scale[3];                                  /*   with its size there */
     char     cap_anim[32];
     char     hack[32];                                      /* the captured enemy's model ("" = none, ST_HACK) */
     float    hack_pos[3], hack_quat[4];
     char     hack_anim[32];
+    int16_t  hack_index;                                    /* its number among the shared enemies (ST_HACK_SHARED) */
+    int16_t  hack_joint;                                    /* the joint of it that carries the cap (ST_CAP_WORN), -1 = none */
     char     body[24], cap[24];                             /* the costume */
 } PlayerState;
 #pragma pack(pop)
 enum { ST_IN_STAGE = 1, ST_HACK = 2, ST_CAP = 4, ST_HACK_SHARED = 8 /* the captured enemy is a shared one: shown as such */,
-       ST_WATCH = 16 /* watches the others: shown to nobody */ };
+       ST_WATCH = 16 /* watches the others: shown to nobody */, ST_CAP_WORN = 32 /* the cap sits on the capture */ };
 
 static struct {                                             /* the game's functions */
     uint64_t new_, actor_ctor, init_model, alive, get_trans, get_quat, set_trans, set_quat, start_action, exist_action,
              set_frame, show, hide, no_clip, hide_hair, stage_name, hack_name, body_name, cap_name, view, proj,
              holder_ctor, reg_model, format, change_model, dither, anim_ctor, a_start, a_sub, a_end_sub, a_upper,
-             a_clear_upper, a_blend, a_rate, a_frame, a_model, a_get_frame, a_set_frame, pose_tqsv, cap_model, actor_movement, actor_calc_anim, cap_name_fn, a_get_rate, a_get_weight, get_sub, a_cap_on, a_cap_off, model_name, init_archive, no_sensors, del_effects, effect_keeper, is_alive, is_hidden, action_name, bbox;
+             a_clear_upper, a_blend, a_rate, a_frame, a_model, a_get_frame, a_set_frame, pose_tqsv, cap_model, set_scale, get_scale, lock_mtx, joint_mtx, joint_num, actor_movement, actor_calc_anim, cap_name_fn, a_get_rate, a_get_weight, get_sub, a_cap_on, a_cap_off, model_name, init_archive, no_sensors, del_effects, effect_keeper, is_alive, is_hidden, action_name, bbox;
 } G;
 /* the game's data used the way PlayerActorHakoniwa::initPlayer uses it (1.0.0) */
 #define SAFESTRING_VT_SLOT 0x7101e4ebb8ULL                  /* holds sead::SafeString's vtable (+16) */
@@ -79,7 +83,7 @@ typedef struct {
     uint64_t animator;                                      /* its PlayerAnimator, as the player's Mario has one */
     uint64_t cap;                                           /* its thrown Cappy (a cap model), 0 = none */
     char cap_anim[32];
-    int cap_shown;
+    int cap_shown, cap_worn;                                /* worn: on the capture for so many frames, in the size it has there */
     float cap_spin;
     char body[24], cap_type[24];                            /* the costume it was made in (made with the stage) */
     uint64_t capture[16];                                   /* a model of each enemy that can be captured here (g_kinds) */
@@ -417,6 +421,40 @@ static void rate_hook(Ctx *c, void (*original)(Ctx *c)) {           /* setAnimRa
     original(c);
 }
 
+static void quat_rot(const float *q, const float *v, float *o) {   /* o = q v q^-1 (sead::Quatf: x y z w) */
+    float tx = 2 * (q[1] * v[2] - q[2] * v[1]), ty = 2 * (q[2] * v[0] - q[0] * v[2]), tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+    o[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
+    o[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
+    o[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
+}
+static void quat_mul(const float *a, const float *b, float *o) {   /* o = a b: b first, then a */
+    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+}
+static void mtx_pose(const float *m, float *t, float *q) {   /* sead::Matrix34f (rows): its place, its turn without the size */
+    float a[3][3];
+    for (int k = 0; k < 3; k++) {
+        float l = sqrtf(m[k] * m[k] + m[4 + k] * m[4 + k] + m[8 + k] * m[8 + k]);
+        for (int i = 0; i < 3; i++) a[i][k] = l > 1e-6f ? m[4 * i + k] / l : (float)(i == k);
+        t[k] = m[4 * k + 3];
+    }
+    float tr = a[0][0] + a[1][1] + a[2][2];
+    if (tr > 0) {
+        float s = 2 * sqrtf(tr + 1);
+        q[3] = s / 4; q[0] = (a[2][1] - a[1][2]) / s; q[1] = (a[0][2] - a[2][0]) / s; q[2] = (a[1][0] - a[0][1]) / s;
+    } else {
+        int i = a[1][1] > a[0][0] ? 1 : 0; if (a[2][2] > a[i][i]) i = 2;
+        int j = (i + 1) % 3, k = (i + 2) % 3;
+        float s = 2 * sqrtf(fmaxf(1 + a[i][i] - a[j][j] - a[k][k], 1e-9f));
+        q[i] = s / 4; q[j] = (a[j][i] + a[i][j]) / s; q[k] = (a[k][i] + a[i][k]) / s; q[3] = (a[k][j] - a[j][k]) / s;
+    }
+}
+static int joint_count(Ctx *c, uint64_t actor) {            /* al::LiveActor +136: its ModelKeeper */
+    uint64_t mk = actor && G.joint_num && G.joint_mtx ? *(uint64_t *)(uintptr_t)(actor + 136) : 0;
+    return mk ? (int)gcall(c, G.joint_num, mk, 0, 0, 0) : 0;
+}
 /* ---- the local state */
 static void read_local(Ctx *c, PlayerState *st) {
     memset(st, 0, sizeof *st);
@@ -451,7 +489,8 @@ static void read_local(Ctx *c, PlayerState *st) {
     g_hacked = hack ? hacked : 0;
     if (hack && hacked) {
         st->flags |= ST_HACK;
-        if (coop_active() && coop_enemy_index(hacked) >= 0) st->flags |= ST_HACK_SHARED;
+        int shared = coop_active() ? coop_enemy_index(hacked) : -1;
+        if (shared >= 0) { st->flags |= ST_HACK_SHARED; st->hack_index = (int16_t)shared; }
         copy_str(st->hack, sizeof st->hack, G.model_name ? gcall(c, G.model_name, hacked, 0, 0, 0) : hack);
         const float *hp = (const float *)(uintptr_t)gcall(c, G.get_trans, hacked, 0, 0, 0);
         const float *hq = (const float *)(uintptr_t)gcall(c, G.get_quat, hacked, 0, 0, 0);
@@ -469,6 +508,41 @@ static void read_local(Ctx *c, PlayerState *st) {
         if (cp) memcpy(st->cap_pos, cp, 12);
         if (cq) memcpy(st->cap_quat, cq, 16); else st->cap_quat[3] = 1;
         copy_str(st->cap_anim, sizeof st->cap_anim, gcall(c, G.action_name, hc, 0, 0, 0));
+    }
+    /* on a capture HackCap itself is hidden; a model of its own for this (HackCap::init makes it, +264) shows the cap at the
+     * place, turn and size the enemy has for it (CapTargetInfo), when the enemy wears it at all */
+    uint64_t worn = hc && (st->flags & ST_HACK) && !(st->flags & ST_CAP) ? *(uint64_t *)(uintptr_t)(hc + 264) : 0;
+    if (worn && G.is_alive && (gcall(c, G.is_alive, worn, 0, 0, 0) & 1) && !(gcall(c, G.is_hidden, worn, 0, 0, 0) & 1)) {
+        const float *cp = (const float *)(uintptr_t)gcall(c, G.get_trans, worn, 0, 0, 0);
+        const float *cq = (const float *)(uintptr_t)gcall(c, G.get_quat, worn, 0, 0, 0);
+        const float *cs = G.get_scale ? (const float *)(uintptr_t)gcall(c, G.get_scale, worn, 0, 0, 0) : NULL;
+        if (cp && cq) {
+            /* CapTargetInfo (HackCap +552): +32 the matrix of the joint that carries the cap; makeLockOnMtx puts the cap on it */
+            float at[3], aq[4], bt[3], bq[4];
+            uint64_t info = *(uint64_t *)(uintptr_t)(hc + 552), jm = info ? *(uint64_t *)(uintptr_t)(info + 32) : 0;
+            memcpy(at, cp, 12); memcpy(aq, cq, 16); memcpy(bt, st->hack_pos, 12); memcpy(bq, st->hack_quat, 16);
+            st->hack_joint = -1;
+            if (jm && G.lock_mtx) {
+                static uint64_t of, ofm; static int idx;    /* looked for once per capture */
+                if (of != hacked || ofm != jm) {
+                    of = hacked; ofm = jm; idx = -1;
+                    for (int k = 0, n = joint_count(c, hacked); k < n && idx < 0; k++) if (gcall(c, G.joint_mtx, hacked, (uint64_t)k, 0, 0) == jm) idx = k;
+                    if (g_test) printf("coop: the cap sits on joint %d of %d\n", idx, joint_count(c, hacked));
+                }
+                if (idx >= 0) {
+                    float m[12];
+                    gcall(c, G.lock_mtx, info, (uint64_t)(uintptr_t)m, 0, 0);
+                    mtx_pose(m, at, aq);
+                    mtx_pose((const float *)(uintptr_t)jm, bt, bq);
+                    st->hack_joint = (int16_t)idx;
+                }
+            }
+            const float back[4] = {-bq[0], -bq[1], -bq[2], bq[3]}, d[3] = {at[0] - bt[0], at[1] - bt[1], at[2] - bt[2]};
+            st->flags |= ST_CAP_WORN;
+            quat_rot(back, d, st->cap_pos);
+            quat_mul(back, aq, st->cap_quat);
+            for (int i = 0; i < 3; i++) st->cap_scale[i] = cs && cs[i] > 0.01f && cs[i] < 100.0f ? cs[i] : 1.0f;
+        }
     }
     static int was_cap;
     if (g_test && !!(st->flags & ST_CAP) != was_cap) { was_cap = !!(st->flags & ST_CAP); printf("coop: cap %s (%s) at stage frame %d\n", was_cap ? "out" : "back", st->cap_anim, g_stage_frames); }
@@ -564,12 +638,6 @@ static float kind_top(Ctx *c, int k, uint64_t model) {
     g_kind_top[k] = top;
     return top;
 }
-static void quat_rot(const float *q, const float *v, float *o) {   /* o = q v q^-1 (sead::Quatf: x y z w) */
-    float tx = 2 * (q[1] * v[2] - q[2] * v[1]), ty = 2 * (q[2] * v[0] - q[0] * v[2]), tz = 2 * (q[0] * v[1] - q[1] * v[0]);
-    o[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
-    o[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
-    o[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
-}
 static void drive(Ctx *c, Puppet *p, const PlayerState *st, int visible) {
     if (!visible) {
         coop_prop_puppet(c, (int)(p - g_pup), NULL, NULL, NULL);
@@ -632,18 +700,41 @@ static void drive(Ctx *c, Puppet *p, const PlayerState *st, int visible) {
         printf("coop: a player now wears %s / %s: shown from the next stage on\n", st->body, st->cap);
     }
     if (p->cap) {
-        if (inside && !hns && !(st->flags & ST_CAP) && kidx >= 0) {
-            /* the other game shows its cap on the capture with a model of its own (HackCap is hidden meanwhile), so no cap
-             * comes with the state: this puppet's cap is put on top of the enemy, turned as it is */
-            float up[3] = {0, top - 8.0f, 0}, off[3], at[3];
-            quat_rot(st->hack_quat, up, off);
-            for (int i = 0; i < 3; i++) at[i] = st->hack_pos[i] + off[i];
+        if (inside && !hns && (st->flags & ST_CAP_WORN)) {
+            /* the cap where the other game shows it on the capture: told relative to the enemy's joint that carries it, so
+             * that it follows this game's copy of the enemy (a shared one, or the puppet's model), whatever that plays */
+            const float *bp = st->hack_pos, *bq = st->hack_quat;
+            uint64_t en = (st->flags & ST_HACK_SHARED) ? coop_enemy_actor(st->hack_index) : 0;
+            if (en && (gcall(c, G.is_alive, en, 0, 0, 0) & 1)) {
+                const float *ep = (const float *)(uintptr_t)gcall(c, G.get_trans, en, 0, 0, 0);
+                const float *eq = (const float *)(uintptr_t)gcall(c, G.get_quat, en, 0, 0, 0);
+                if (ep && eq) { bp = ep; bq = eq; }
+            }
+            float jt[3], jq[4];
+            uint64_t carrier = bp != st->hack_pos ? en : want_capture ? p->capture[want_capture - 1] : 0;
+            if (st->hack_joint >= 0 && st->hack_joint < joint_count(c, carrier)) {
+                uint64_t jm = gcall(c, G.joint_mtx, carrier, (uint64_t)st->hack_joint, 0, 0);
+                if (jm) { mtx_pose((const float *)(uintptr_t)jm, jt, jq); bp = jt; bq = jq; }
+            }
+            float off[3], at[3], q[4];
+            quat_rot(bq, st->cap_pos, off);
+            for (int i = 0; i < 3; i++) at[i] = bp[i] + off[i];
+            quat_mul(bq, st->cap_quat, q);
             gcall(c, G.set_trans, p->cap, (uint64_t)(uintptr_t)at, 0, 0);
-            gcall(c, G.set_quat, p->cap, (uint64_t)(uintptr_t)st->hack_quat, 0, 0);
+            gcall(c, G.set_quat, p->cap, (uint64_t)(uintptr_t)q, 0, 0);
+            if (G.set_scale) gcall(c, G.set_scale, p->cap, (uint64_t)(uintptr_t)st->cap_scale, 0, 0);
             p->cap_spin = 0;
             if (p->cap_anim[0]) { p->cap_anim[0] = 0; if (gcall(c, G.exist_action, p->cap, (uint64_t)(uintptr_t)"Wait", 0, 0) & 1) gcall(c, G.start_action, p->cap, (uint64_t)(uintptr_t)"Wait", 0, 0); }
-            if (!p->cap_shown) { gcall(c, G.show, p->cap, 0, 0, 0); p->cap_shown = 1; }
+            if (++p->cap_worn == 3)                          /* the model's joints are in place by now */
+                printf("coop: a player's cap on their capture (%s%s): joint %d, %.0f %.0f %.0f from it, size %.2f\n", st->hack, en ? ", shared" : "",
+                       st->hack_joint, st->cap_pos[0], st->cap_pos[1], st->cap_pos[2], st->cap_scale[1]);
+            if (!p->cap_shown && p->cap_worn >= 3) { gcall(c, G.show, p->cap, 0, 0, 0); p->cap_shown = 1; }
         } else if ((st->flags & ST_CAP) && !(inside && hns)) {
+            if (p->cap_worn) {                              /* off the capture: its own size again */
+                static const float one[3] = {1, 1, 1};
+                p->cap_worn = 0;
+                if (G.set_scale) gcall(c, G.set_scale, p->cap, (uint64_t)(uintptr_t)one, 0, 0);
+            }
             gcall(c, G.set_trans, p->cap, (uint64_t)(uintptr_t)st->cap_pos, 0, 0);
             /* HackCap spins its model by itself (not by an animation): turned here about its up axis; worn by a capture
              * it does not spin */
@@ -663,7 +754,7 @@ static void drive(Ctx *c, Puppet *p, const PlayerState *st, int visible) {
             if (!p->cap_shown) { gcall(c, G.show, p->cap, 0, 0, 0); p->cap_shown = 1;
                 if (g_test) printf("coop: puppet cap shown at %.0f %.0f %.0f, alive %d hidden %d\n", st->cap_pos[0], st->cap_pos[1],
                                    st->cap_pos[2], (int)(gcall(c, G.is_alive, p->cap, 0, 0, 0) & 1), (int)(gcall(c, G.is_hidden, p->cap, 0, 0, 0) & 1)); }
-        } else if (p->cap_shown) { hide_all(c, p->cap); p->cap_shown = 0; p->cap_anim[0] = 0; }
+        } else if (p->cap_shown) { hide_all(c, p->cap); p->cap_shown = 0; p->cap_anim[0] = 0; if (p->cap_worn) p->cap_worn = 1; }
         if (p->cap_shown && G.actor_movement && G.actor_calc_anim) {
             /* made as for a demo, Cappy is in no update list (the game's lists have no room for more): moved here */
             gcall(c, G.actor_movement, p->cap, 0, 0, 0);
@@ -705,7 +796,7 @@ static void movement_hook(Ctx *c, void (*original)(Ctx *c)) {      /* PlayerActo
         static PlayerState hist[DELAY_FRAMES];
         hist[frame % DELAY_FRAMES] = st;
         PlayerState d = hist[(frame + 1) % DELAY_FRAMES];
-        if (d.seq && g_npup) { d.pos[0] += 150 + atoi(getenv("SMO_PUPPET_OFF") ? getenv("SMO_PUPPET_OFF") : "0"); d.cap_pos[0] += 150; d.hack_pos[0] += 150; drive(c, &g_pup[0], &d, 1); }
+        if (d.seq && g_npup) { d.pos[0] += 150 + atoi(getenv("SMO_PUPPET_OFF") ? getenv("SMO_PUPPET_OFF") : "0"); if (!(d.flags & ST_CAP_WORN)) d.cap_pos[0] += 150; d.hack_pos[0] += 150; drive(c, &g_pup[0], &d, 1); }
         return;
     }
     /* each puppet shows one other player who is in the same stage */
@@ -830,6 +921,11 @@ void coop_player_install(void) {                           /* boot.c, before mod
     G.get_quat = modapi_symbol("_ZN2al7getQuatEPKNS_9LiveActorE");
     G.set_trans = modapi_symbol("_ZN2al15updatePoseTransEPNS_9LiveActorERKN4sead7Vector3IfEE");
     G.set_quat = modapi_symbol("_ZN2al14updatePoseQuatEPNS_9LiveActorERKN4sead4QuatIfEE");
+    G.set_scale = modapi_symbol("_ZN2al8setScaleEPNS_9LiveActorERKN4sead7Vector3IfEE");
+    G.get_scale = modapi_symbol("_ZN2al8getScaleEPKNS_9LiveActorE");
+    G.lock_mtx = modapi_symbol("_ZNK13CapTargetInfo13makeLockOnMtxEPN4sead8Matrix34IfEE");
+    G.joint_mtx = modapi_symbol("_ZN2al21getJointMtxPtrByIndexEPKNS_9LiveActorEi");
+    G.joint_num = modapi_symbol("_ZN2al11getJointNumEPKNS_11ModelKeeperE");
     G.start_action = modapi_symbol("_ZN2al11startActionEPNS_9LiveActorEPKc");
     G.exist_action = modapi_symbol("_ZN2al13isExistActionEPKNS_9LiveActorEPKc");
     G.show = modapi_symbol("_ZN2al9showModelEPNS_9LiveActorE");

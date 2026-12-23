@@ -203,10 +203,12 @@ The other games show it as a puppet in the same stage:
 - **Captures:** every enemy that can be captured registers itself while the stage is made
   (`PlayerHackStartShaderCtrl`); before the stage's update lists are built (`al::Scene::endInit`) each puppet gets a model
   of each, without hit sensors. A capturing player is shown as that model, with the captured enemy's position, rotation
-  and action. Hidden models also stop their effects. Mario's cap and moustache on the captured enemy are not shown yet.
+  and action. Hidden models also stop their effects. The player's cap sits on it where the game puts it: while an enemy is
+  captured the game hides Cappy and shows a cap of its own at the enemy's place, turn and size for it (`CapTargetInfo`);
+  that is sent relative to the joint of the enemy that carries it (`ST_CAP_WORN`), so it follows every animation. Mario's moustache on the captured enemy is not shown yet.
 
 A captured enemy that is shared (next section) is shown as that enemy itself, not as the puppet's model of it; the
-capturing player's cap is shown on it where their game has it.
+capturing player's cap is shown on it the same way. While hiding (hide and seek, prop hunt) no cap is shown.
 
 Each puppet has its player's name (Steam name, or the name given over UDP) above its head: white letters with a dark
 rim, nothing around them. `coop_player.c` puts it on screen with the camera's view and projection, `debug_menu.c` draws

@@ -1,5 +1,16 @@
 [
  {
+  "title": "0.10.2 Co-op: Cappy on captured enemies",
+  "date": "2026-12-23",
+  "text": "When another player captures an enemy, you now see their cap on it, just as they see it themselves.",
+  "items": [
+   "Online play: the cap of the other players sits on the enemy they have captured, at the right place, turned and sized as in the game",
+   "While hiding in hide and seek and prop hunt no cap is shown, so that a captured enemy does not give anyone away",
+   "The download for Windows is now called AtlasRecomp-windows.zip; the update in the launcher finds it by itself",
+   "Older versions cannot play with 0.10.2: everyone needs to update"
+  ]
+ },
+ {
   "title": "0.10.1 SteamOS: the installer works",
   "date": "2026-12-20",
   "text": "On SteamOS the installer of 0.10.0 stopped before it was done. It is fixed and tested on a real Steam Machine, with online play over Steam.",

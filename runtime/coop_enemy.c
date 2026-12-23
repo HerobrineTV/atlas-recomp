@@ -125,6 +125,7 @@ static void put(uint64_t a, int i) {
     g_hkey[h] = a; g_hval[h] = (uint16_t)(i + 1);
 }
 int coop_enemy_index(uint64_t actor) { return lookup(actor); }
+uint64_t coop_enemy_actor(int i) { return i >= 0 && i < g_nen ? g_en[i].actor : 0; }
 
 void coop_enemy_register(Ctx *c, uint64_t actor) {
     if (!actor || g_live || g_nbuild >= MAX_EN) return;

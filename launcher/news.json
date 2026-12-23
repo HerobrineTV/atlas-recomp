@@ -1,5 +1,15 @@
 [
  {
+  "title": "0.10.3 Clearer install instructions",
+  "date": "2026-12-24",
+  "text": "Only the readme changed; the game and online play are the same as in 0.10.2.",
+  "items": [
+   "The readme now says it plainly: one folder with version 1.0.0 of the game is all you need",
+   "The 1.4.1 update is optional and has its own section",
+   "In online play everyone needs the same version, so please update together"
+  ]
+ },
+ {
   "title": "0.10.2 Co-op: Cappy on captured enemies",
   "date": "2026-12-23",
   "text": "When another player captures an enemy, you now see their cap on it, just as they see it themselves.",

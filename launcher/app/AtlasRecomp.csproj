@@ -12,7 +12,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-    <Version>0.10.2</Version>
+    <Version>0.10.3</Version>
     <Product>Atlas Recomp</Product>
     <Description>Atlas Recomp launcher (unofficial fan project)</Description>
     <InvariantGlobalization>false</InvariantGlobalization>

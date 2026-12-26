@@ -25,6 +25,8 @@ trap { Fail ("$($_.Exception.Message) [" + $_.InvocationInfo.PositionMessage.Spl
 # Winget would call the function itself again and again instead of winget.exe.
 function Install-WithWinget($id, $extra) {
     $wg = Get-Command 'winget.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    # A PATH inherited with an unexpanded %USERPROFILE%\...\WindowsApps entry hides winget: look where the App Installer puts it.
+    if (-not $wg) { $wg = Get-Command "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" -CommandType Application -ErrorAction SilentlyContinue }
     if (-not $wg) { Fail 'winget fehlt (App-Installer aus dem Microsoft Store) / winget is missing (App Installer from the Microsoft Store)' }
     # --source winget: the msstore source is not needed and is a common reason winget hangs on its first start
     $a = @('install', '--id', $id, '-e', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') + $extra

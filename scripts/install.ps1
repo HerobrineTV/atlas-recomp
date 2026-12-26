@@ -51,7 +51,8 @@ function Fetch($url, $file, $sha) {
     if ((Get-FileHash $out -Algorithm SHA256).Hash -ne $sha) { Remove-Item $out -Force; Fail "${file}: Pruefsumme falsch / wrong checksum" }
     return $out
 }
-function RefreshPath { $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') }
+# The registry keeps entries like %USERPROFILE%\AppData\Local\Microsoft\WindowsApps (where winget lives) unexpanded.
+function RefreshPath { $env:Path = [Environment]::ExpandEnvironmentVariables([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')) }
 
 # ---- Python 3.13
 Say 'Python 3.13'

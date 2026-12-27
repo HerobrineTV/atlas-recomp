@@ -1,5 +1,22 @@
 [
  {
+  "title": "0.10.4 Co-op playthrough fixes, shared shops, Cappy colours, mouse in menus",
+  "date": "2026-12-27",
+  "text": "Online co-op is ready for playing the whole game together, and the mouse now works in every menu.",
+  "items": [
+   "Co-op: defeated enemies stay defeated for everyone and no longer come back as ghosts at their spawn point",
+   "Co-op: moons of another kingdom are shared without showing up as ghost moons; bosses are fought by each player, the moon is shared",
+   "Co-op: boxes, poles, breakable cars and walls and coin rings are shared; name tags show with frame interpolation too",
+   "Co-op: shop purchases (outfits, souvenirs, stickers) and purple coins spent are shared",
+   "Co-op: every player with the usual cap gets a Cappy of their own colour (green, yellow, purple, gold); the host turns it off in the online menu",
+   "Mouse in menus: point at an entry, click to choose it, right click to go back, the wheel to move; also in the online and amiibo menu",
+   "PlayStation controllers work on Windows with Steam running; button prompts no longer switch to the keyboard while you use a pad",
+   "SteamOS / Proton: the play-guide movies no longer crash the game",
+   "Installer: finds winget on more PCs",
+   "Older versions cannot play online with 0.10.4: everyone needs to update"
+  ]
+ },
+ {
   "title": "0.10.3 Clearer install instructions",
   "date": "2026-12-24",
   "text": "Only the readme changed; the game and online play are the same as in 0.10.2.",

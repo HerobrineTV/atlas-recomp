@@ -214,6 +214,14 @@ The other games show it as a puppet in the same stage:
 A captured enemy that is shared (next section) is shown as that enemy itself, not as the puppet's model of it; the
 capturing player's cap is shown on it the same way. While hiding (hide and seek, prop hunt) no cap is shown.
 
+**Cappy colours** (on by default; the host turns them off and on in the online menu, *Cappy colours*, or with
+`coop capcolors on|off`; `SMO_COOP_CAPCOLORS=0|1` for tests): a player who wears the usual cap gets a cap of another
+colour, one of the game's own colour variants, chosen by the player's place in the session: the host keeps the red one,
+then green (`MarioColorLuigi`), yellow (`MarioColorWario`), purple (`MarioColorWaluigi`) and gold (`MarioColorGold`),
+from the sixth player on again from green. `rs::getInitCapTypeName`, which the player's model and Cappy are made with,
+gives that cap (`coop_player.c`), and the costume sent to the others is read from it, so everyone sees the same colour,
+the player too. A cap bought in a shop is worn as it is. Like a costume, a change shows from the next stage on.
+
 Each puppet has its player's name (Steam name, or the name given over UDP) above its head: white letters with a dark
 rim, nothing around them. `coop_player.c` puts it on screen with the camera's view and projection, `debug_menu.c` draws
 the letters into a picture with alpha, `nvn_vk_draw.c` draws that into the swapchain image with blending (two small

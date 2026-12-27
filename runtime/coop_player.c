@@ -352,6 +352,30 @@ static void end_init_hook(Ctx *c, void (*original)(Ctx *c)) {      /* al::Scene:
     g_nkinds = 0;                                           /* the next stage counts its own */
 }
 
+/* Cappy colours (CoopSettings.cap_colors, on by default): a player who wears the usual cap ("Mario") is made with a cap of
+ * one of the game's own colour variants instead, chosen by the player's place in the session (the host keeps the red one).
+ * rs::getInitCapTypeName is what the player's model and HackCap are made with; the costume sent to the others is read
+ * from it too (init_player_hook), so the others' puppets wear the same cap. Changes show from the next stage on. */
+static const char *const k_cap_colors[] = {"MarioColorLuigi", "MarioColorWario", "MarioColorWaluigi", "MarioColorGold"};
+static int my_index(void) {
+    CoopPlayer pl[COOP_MAX_PLAYERS]; int n = coop_players(pl, COOP_MAX_PLAYERS);
+    for (int i = 0; i < n; i++) if (pl[i].id == net_self()) return pl[i].index;
+    return -1;
+}
+const char *coop_cap_color(int index) {                     /* the cap type a player with the usual cap gets, NULL: the usual one */
+    if (!coop_active() || !coop_settings()->cap_colors || index <= 0) return NULL;
+    return k_cap_colors[(index - 1) % (int)(sizeof k_cap_colors / sizeof k_cap_colors[0])];
+}
+static void init_cap_hook(Ctx *c, void (*original)(Ctx *c)) {  /* rs::getInitCapTypeName(const PlayerInitInfo &) */
+    original(c);
+    const char *was = (const char *)(uintptr_t)c->x[0];
+    if (!was || strcmp(was, "Mario")) return;
+    const char *col = coop_cap_color(my_index());
+    if (!col) return;
+    static int said = -1; int i = my_index();
+    if (said != i) { said = i; printf("coop: Cappy colour of player %d: %s\n", i, col); }
+    c->x[0] = (uint64_t)(uintptr_t)col;
+}
 static void init_player_hook(Ctx *c, void (*original)(Ctx *c)) {   /* PlayerActorHakoniwa::initPlayer(ActorInitInfo&, PlayerInitInfo&) */
     uint64_t self = c->x[0], info = c->x[1], pinfo = c->x[2];
     if (getenv("SMO_PROP_DEBUG")) { printf("coop: player info %llx:", (unsigned long long)info); for (int i = 0; i < 12; i++) printf(" %llx", (unsigned long long)((uint64_t *)(uintptr_t)info)[i]); printf("\n"); }
@@ -1028,6 +1052,7 @@ void coop_player_install(void) {                           /* boot.c, before mod
     coop_world_install();
     coop_prop_install();
     modapi_hook_name("_ZN19PlayerActorHakoniwa10initPlayerERKN2al13ActorInitInfoERK14PlayerInitInfo", init_player_hook);
+    modapi_hook_name("_ZN2rs18getInitCapTypeNameERK14PlayerInitInfo", init_cap_hook);
     modapi_hook_name("_ZN19PlayerActorHakoniwa8movementEv", movement_hook);
     modapi_hook_name("_ZN25PlayerHackStartShaderCtrlC1EPN2al9LiveActorEP26PlayerHackStartShaderParam", hack_shader_hook);
     modapi_hook_name("_ZN2al5Scene7endInitERKNS_13ActorInitInfoE", end_init_hook);

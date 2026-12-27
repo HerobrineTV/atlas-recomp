@@ -161,7 +161,7 @@ static void defaults(void) {
     g_set.max_players = COOP_MAX_PLAYERS;
     g_set.hns_hide_seconds = 60;
     g_set.hns_round_seconds = 600;
-    g_set.hns_seekers = 1; g_set.hns_rerolls = 3;
+    g_set.hns_seekers = 1; g_set.hns_rerolls = 3; g_set.cap_colors = 1;
     const char *e = getenv("SMO_COOP_MODE");               /* tests: the mode of a game hosted by SMO_COOP, and its times */
     for (int i = 0; e && i < COOP_MODE_COUNT; i++) if (!_stricmp(e, mode_names[i])) g_set.mode = (uint8_t)i;
     if ((e = getenv("SMO_COOP_FOLLOW")) && e[0]) g_set.follow_host_world = e[0] == '1';
@@ -172,6 +172,7 @@ static void defaults(void) {
     if ((e = getenv("SMO_COOP_FOUND"))) g_set.hns_found = !_stricmp(e, "watch");
     if ((e = getenv("SMO_COOP_REROLLS"))) g_set.hns_rerolls = (uint8_t)(atoi(e) < 0 || atoi(e) > 254 ? COOP_REROLLS_ANY : atoi(e));
     if ((e = getenv("SMO_COOP_ROLES"))) g_set.hns_roles = e[0] == '1';
+    if ((e = getenv("SMO_COOP_CAPCOLORS"))) g_set.cap_colors = e[0] == '1';
 }
 int coop_follow(void) { return coop_mode_rounds(g_set.mode) ? 1 : g_set.mode == COOP_MODE_FREEROAM ? 0 : g_set.follow_host_world; }
 static const char *travel(void) { return coop_follow() ? "everyone follows the host's kingdom" : "everyone travels alone"; }
@@ -249,6 +250,7 @@ int coop_change_settings(const CoopSettings *s) {
     g_set.mode = (uint8_t)mode; g_set.hns_hide_seconds = s->hns_hide_seconds; g_set.hns_round_seconds = s->hns_round_seconds;
     g_set.hns_seekers = s->hns_seekers < 1 ? 1 : s->hns_seekers;
     g_set.hns_found = s->hns_found; g_set.hns_gone = s->hns_gone; g_set.hns_count_up = s->hns_count_up; g_set.hns_roles = s->hns_roles; g_set.hns_rerolls = s->hns_rerolls; g_set.follow_host_world = s->follow_host_world;
+    g_set.cap_colors = s->cap_colors;
     if (g_state == ST_HOSTING) send_settings();
     LeaveCriticalSection(&g_cs);
     return 1;
@@ -636,6 +638,13 @@ void coop_command(const char *args) {
         if (!coop_active() || !rest) { printf("coop: coop say <text> in a session\n"); return; }
         if (g_state == ST_HOSTING) { char t[256]; snprintf(t, sizeof t, "%s: %s", net_self_name(), rest); printf("coop: %s\n", t); to_all(COOP_MSG_CHAT, t, (uint32_t)strlen(t) + 1, 1, 0, net_self()); }
         else raw(g_host, net_self(), 0, COOP_MSG_CHAT, rest, (uint32_t)strlen(rest) + 1, 1);
+        return;
+    }
+    if (!_stricmp(sub, "capcolors")) {
+        if (!coop_is_host()) { printf("coop: only the host changes the settings\n"); return; }
+        if (!rest || (_stricmp(rest, "on") && _stricmp(rest, "off"))) { printf("coop: coop capcolors on|off\n"); return; }
+        CoopSettings s = g_set; s.cap_colors = !_stricmp(rest, "on"); coop_change_settings(&s);
+        printf("coop: cap colours %s (from the next stage on)\n", g_set.cap_colors ? "on" : "off");
         return;
     }
     if (!_stricmp(sub, "mode") || !_stricmp(sub, "follow")) {

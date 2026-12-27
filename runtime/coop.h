@@ -86,7 +86,8 @@ typedef struct {
     uint8_t  hns_roles;          /* 1: each player may say which role they want (CoopPlayer.wish) */
     uint8_t  hns_rerolls;        /* prop hunt: how often a hider may take another object in a round, COOP_REROLLS_ANY = no limit */
     uint8_t  hns_gone;           /* a hider who is gone (crash, lost connection): 0 still counts as hidden, 1 counts as found */
-    uint8_t  reserved[18];
+    uint8_t  cap_colors;         /* 1: a player with the default cap gets a cap of another colour, one per player (coop_player.c) */
+    uint8_t  reserved[17];
 } CoopSettings;
 #define COOP_REROLLS_ANY 255
 

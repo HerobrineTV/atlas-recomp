@@ -80,7 +80,7 @@ static int assets(void) {
 enum { PG_GAMES, PG_HOST, PG_SESSION };
 enum { R_ACTION, R_HEAD, R_GAME, R_OPTION, R_INFO };
 enum { ACT_HOST = 1, ACT_REFRESH, ACT_OPEN, ACT_BACK, ACT_INVITE, ACT_LEAVE, ACT_CLOSE, OPT_LOBBY, OPT_PASSWORD, OPT_PLAYERS, OPT_MODE, OPT_FOLLOW,
-       ACT_START, ACT_STOP, OPT_HIDE, OPT_ROUND, OPT_SEEKERS, OPT_TIMER, OPT_FOUND, OPT_GONE, OPT_ROLES, OPT_WISH, OPT_REROLLS, ACT_WARP = 100 /* + the kingdom */ };
+       ACT_START, ACT_STOP, OPT_HIDE, OPT_ROUND, OPT_SEEKERS, OPT_TIMER, OPT_FOUND, OPT_GONE, OPT_ROLES, OPT_WISH, OPT_REROLLS, OPT_CAPCOLORS, ACT_WARP = 100 /* + the kingdom */ };
 enum { TAB_PLAYERS, TAB_MODE, TAB_WORLDS, TABS };
 typedef struct { int kind, id, game, dim; char text[96], value[64]; } Row;
 static struct {
@@ -93,7 +93,7 @@ static struct {
     char password[32];
     char sig[4096];                                       /* what was drawn last: redrawn when it changes */
 } O = {.page = PG_GAMES, .lobby = COOP_LOBBY_FRIENDS, .players = 4, .sure = -1,
-     .set = {.mode = COOP_MODE_COOP, .follow_host_world = 1, .hns_hide_seconds = 60, .hns_round_seconds = 600, .hns_seekers = 1, .hns_rerolls = 3}};
+     .set = {.mode = COOP_MODE_COOP, .follow_host_world = 1, .hns_hide_seconds = 60, .hns_round_seconds = 600, .hns_seekers = 1, .hns_rerolls = 3, .cap_colors = 1}};
 static volatile LONG g_request;
 static ULONGLONG g_resume;                                 /* the pause menu is closed until then (a round starts) */
 
@@ -117,6 +117,7 @@ static const int k_hide[] = {15, 30, 45, 60, 90, 120, 180, 300}, k_round[] = {12
 static void mode_rows(const CoopSettings *s) {
     int mode = s->mode, hide = s->hns_hide_seconds, round = s->hns_round_seconds, hides = coop_mode_hides(mode);
     if (mode == COOP_MODE_COOP) snprintf(add(R_OPTION, OPT_FOLLOW, "Follow the host")->value, 64, "%s", s->follow_host_world ? "on" : "off");
+    snprintf(add(R_OPTION, OPT_CAPCOLORS, "Cappy colours")->value, 64, "%s", s->cap_colors ? "on" : "off");
     if (!coop_mode_rounds(mode)) return;
     if (hides) {
         if (hide < 60 || hide % 60) snprintf(add(R_OPTION, OPT_HIDE, "Time to hide")->value, 64, "%d s", hide);
@@ -350,6 +351,7 @@ static void draw(void) {
         else snprintf(l5, sizeof l5, "%s%.18s%s", strcmp(g->mods, mine) ? "Other mods: " : "Mods: ", g->mods, strlen(g->mods) > 18 ? "..." : "");
     } else if (c && c->id == ACT_HOST) { snprintf(l1, sizeof l1, "Your own game"); snprintf(l2, sizeof l2, "Friends join you, and"); snprintf(l3, sizeof l3, "you choose the save file"); snprintf(l4, sizeof l4, "in the title menu after"); }
     else if (c && c->id == OPT_FOLLOW) { snprintf(l1, sizeof l1, "Follow the host"); snprintf(l2, sizeof l2, "on: everyone travels with"); snprintf(l3, sizeof l3, "the host. off: moons are shared"); snprintf(l4, sizeof l4, "only within a kingdom"); }
+    else if (c && c->id == OPT_CAPCOLORS) { snprintf(l1, sizeof l1, "Cappy colours"); snprintf(l2, sizeof l2, "on: who wears the usual cap"); snprintf(l3, sizeof l3, "gets one of another colour,"); snprintf(l4, sizeof l4, "from the next stage on"); }
     else if (c && c->id == OPT_LOBBY) { snprintf(l1, sizeof l1, "Who can join"); snprintf(l2, sizeof l2, "Friends only: your Steam friends"); snprintf(l3, sizeof l3, "Private: only who you invite"); snprintf(l4, sizeof l4, "LAN: this network, no Steam"); }
     else if (c && c->id == OPT_MODE) { snprintf(l1, sizeof l1, "Game mode");
         int m = O.page == PG_SESSION ? coop_settings()->mode : O.set.mode;
@@ -413,7 +415,7 @@ static void change(const Row *r, int dir) {               /* left / right on an 
         for (int i = 0; i < np; i++) if (pl[i].id == net_self()) coop_set_wish((pl[i].wish + 3 + (uint32_t)dir) % 3);
         break; }
     case OPT_PLAYERS: O.players += dir; if (O.players < 2) O.players = COOP_MAX_PLAYERS; if (O.players > COOP_MAX_PLAYERS) O.players = 2; break;
-    case OPT_MODE: case OPT_HIDE: case OPT_ROUND: case OPT_SEEKERS: case OPT_TIMER: case OPT_FOUND: case OPT_GONE: case OPT_ROLES: case OPT_REROLLS: case OPT_FOLLOW: {
+    case OPT_MODE: case OPT_HIDE: case OPT_ROUND: case OPT_SEEKERS: case OPT_TIMER: case OPT_FOUND: case OPT_GONE: case OPT_ROLES: case OPT_REROLLS: case OPT_FOLLOW: case OPT_CAPCOLORS: {
         const CoopSettings *s = coop_settings(); int live = O.page == PG_SESSION;
         CoopSettings n = live ? *s : O.set;
         if (r->id == OPT_HIDE) n.hns_hide_seconds = (uint16_t)step(k_hide, 8, n.hns_hide_seconds, dir);
@@ -424,6 +426,7 @@ static void change(const Row *r, int dir) {               /* left / right on an 
         else if (r->id == OPT_REROLLS) { static const int k[] = {0, 1, 2, 3, 5, 10, 20, COOP_REROLLS_ANY}; n.hns_rerolls = (uint8_t)step(k, 8, n.hns_rerolls, dir); }
         else if (r->id == OPT_ROLES) n.hns_roles = !n.hns_roles;
         else if (r->id == OPT_FOLLOW) n.follow_host_world = !n.follow_host_world;
+        else if (r->id == OPT_CAPCOLORS) n.cap_colors = !n.cap_colors;
         else if (r->id == OPT_SEEKERS) { int most = (live ? s->max_players : O.players) - 1, seek = n.hns_seekers + dir; n.hns_seekers = (uint8_t)(seek < 1 ? most : seek > most ? 1 : seek); }
         else {
             static const int k[COOP_MODE_COUNT] = {COOP_MODE_COOP, COOP_MODE_HIDE_AND_SEEK, COOP_MODE_PROP_HUNT, COOP_MODE_TAG, COOP_MODE_FREEROAM};

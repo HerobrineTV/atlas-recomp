@@ -25,6 +25,7 @@
 #include "smo_lang.h"
 
 #define MAX_PUPPETS (COOP_MAX_PLAYERS - 1)
+#define PUPPETS_SOLO 3                                      /* puppets of a stage played without a session (4 players) */
 #define DELAY_FRAMES 30                                     /* the test puppet: half a second behind */
 
 #pragma pack(push, 1)
@@ -370,8 +371,18 @@ static void init_player_hook(Ctx *c, void (*original)(Ctx *c)) {   /* PlayerActo
     g_animator = *(uint64_t *)(uintptr_t)(self + 360);      /* PlayerActorHakoniwa: the PlayerAnimator */
     g_sub[0] = g_upper[0] = 0; g_rate = 1;
     memset(g_weights, 0, sizeof g_weights); g_weights[0] = 1;
-    int want = g_test ? 1 : 0;
-    if (coop_active()) { CoopPlayer pl[COOP_MAX_PLAYERS]; int n = coop_players(pl, COOP_MAX_PLAYERS); want = n > 1 ? n - 1 : 1; }
+    /* puppets can only be made with the stage: enough for everyone who may come while this stage runs. Before, only as
+     * many as players were there (none when the session began in this stage): someone who joined later, or a third and
+     * fourth player, stayed unseen until the next loading zone. Without a session: PUPPETS_SOLO, for one begun here. */
+    int want = g_test ? 1 : PUPPETS_SOLO;
+    if (coop_active()) {
+        CoopPlayer pl[COOP_MAX_PLAYERS]; int n = coop_players(pl, COOP_MAX_PLAYERS), mp = coop_settings()->max_players;
+        want = mp > 1 ? mp - 1 : PUPPETS_SOLO;
+        if (want < n - 1) want = n - 1;
+        if (want < PUPPETS_SOLO) want = PUPPETS_SOLO;
+    }
+    if (want > MAX_PUPPETS) want = MAX_PUPPETS;
+    if (getenv("SMO_COOP_PUPPETS")) want = atoi(getenv("SMO_COOP_PUPPETS"));   /* TEST AID: this many */
     g_making = 1;
     if (want) make_puppets(c, info, want); else g_npup = 0;
     g_making = 0;                                           /* the test Goomba is shared (made in every game alike) */
@@ -778,6 +789,19 @@ static void movement_hook(Ctx *c, void (*original)(Ctx *c)) {      /* PlayerActo
         if ((key && !was) || (at && g_stage_frames == atoi(at))) test_goomba_appear(c);
         was = key;
     }
+    {   /* TEST AID: SMO_TEST_DIE_AT=<stage frames>[:<count>] lets Mario die that many frames into a stage (GameDataFunction::
+         * killPlayer), in the first <count> stages played (default 1): the restart after a miss, in co-op too */
+        static int die_at = -1, die_left; static uint64_t kill_fn;
+        if (die_at < 0) {
+            const char *t = getenv("SMO_TEST_DIE_AT"); die_at = t ? atoi(t) : 0; die_left = t && strchr(t, ':') ? atoi(strchr(t, ':') + 1) : 1;
+            kill_fn = modapi_symbol("_ZN16GameDataFunction10killPlayerE20GameDataHolderWriter");
+        }
+        if (die_at > 0 && die_left > 0 && g_stage_frames == die_at && kill_fn && coop_save_holder()) {
+            die_left--;
+            printf("coop: TEST: Mario dies now (stage frame %d)\n", g_stage_frames);
+            gcall(c, kill_fn, coop_save_holder(), 0, 0, 0);
+        }
+    }
     if (frame % 120 == 0) {                                 /* discord_rpc.c: where the player is, every two seconds */
         void discord_set_place(int world, const char *stage);
         discord_set_place(coop_world_current(c), g_stage);
@@ -806,18 +830,31 @@ static void movement_hook(Ctx *c, void (*original)(Ctx *c)) {      /* PlayerActo
     int unseen = coop_mode_unseen();                        /* a seeker does not see where the others hide */
     static float cap_was[3]; static int cap_flew; static DWORD hit_at;
     int cap_flies = (st.flags & ST_CAP) && !(st.flags & ST_HACK);
+#define HERE(m) (((m)->st.flags & ST_IN_STAGE) && !strcmp((m)->st.stage, st.stage))
+    for (int i = 0; i < g_npup; i++) {                      /* a puppet of someone elsewhere goes to someone here without one */
+        Puppet *p = &g_pup[i]; int here = 0, waiting = 0;
+        if (!p->who) continue;
+        for (int k = 0; k < MAX_PUPPETS; k++) if (r[k].id && r[k].id == p->who && HERE(&r[k])) here = 1;
+        if (here) continue;
+        for (int k = 0; k < MAX_PUPPETS && !waiting; k++) {
+            if (!r[k].id || !HERE(&r[k])) continue;
+            int taken = 0; for (int j = 0; j < g_npup; j++) if (g_pup[j].who == r[k].id) taken = 1;
+            if (!taken) waiting = 1;
+        }
+        if (waiting) { drive(c, p, NULL, 0); p->who = 0; }
+    }
     for (int i = 0; i < g_npup; i++) {
         Puppet *p = &g_pup[i];
         const Remote *m = NULL;
         for (int k = 0; k < MAX_PUPPETS; k++) if (r[k].id && r[k].id == p->who) m = &r[k];
-        if (!m) {                                           /* free: the first player no puppet shows yet */
+        for (int pass = 0; pass < 2 && !m; pass++) {        /* free: the first player no puppet shows yet, those here first */
             for (int k = 0; k < MAX_PUPPETS && !m; k++) {
-                if (!r[k].id) continue;
+                if (!r[k].id || (!pass && !HERE(&r[k]))) continue;
                 int taken = 0; for (int j = 0; j < g_npup; j++) if (g_pup[j].who == r[k].id) taken = 1;
                 if (!taken) { m = &r[k]; p->who = r[k].id; p->anim[0] = p->sub[0] = p->upper[0] = 0; p->placed = 0; }
             }
         }
-        int vis = m && !unseen && now - m->heard < 3000 && (m->st.flags & ST_IN_STAGE) && !strcmp(m->st.stage, st.stage) && !(m->st.flags & ST_WATCH);
+        int vis = m && !unseen && now - m->heard < 3000 && HERE(m) && !(m->st.flags & ST_WATCH);
         drive(c, p, m ? &m->st : NULL, vis);
         if (vis && cap_flies && m->st.prop[0] && now - hit_at > 400 && coop_prop_hit(i, p->quat, cap_flew ? cap_was : st.cap_pos, st.cap_pos)) {
             hit_at = now; coop_mode_hit(m->id);             /* prop hunt: Cappy found someone */

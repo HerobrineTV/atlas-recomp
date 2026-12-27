@@ -201,6 +201,13 @@ The end of every log has the counts that tell whether a run was healthy:
   `host volume N%`).
 - `SMO_HIDLOG=1` logs the pad values the game reads, when they change.
 - `SMO_PAD_SELFTEST=1` runs the controller self-test with SDL3 virtual devices and exits.
+- `SMO_PAD_DEBUG=1` lists the joysticks and HID controllers SDL sees at the start and logs each pad's motion sensor every
+  5 s (its state still comes in). The pads are opened before the Steam API starts (`nnpad_before_steam`): once it runs,
+  Steam Input hides the controllers it handles (a PlayStation pad) from the device lists of the process and gives app
+  480 no virtual pad for them, so the game saw no controller at all. Test runs that must leave the pads alone use
+  `SMO_PAD_BACKEND=xinput`.
+- The button prompts follow what player 1 used last; the keyboard counts with a new key press only, and not within 0.5 s
+  of the pad's input (Steam Input on the Steam Machine sent or held keys with the pad, and keyboard prompts showed).
 - amiibo: the log says when the menu opens and closes (`amiibo menu:`), what the NFC reader does (`nfp:` an amiibo held to
   it, found when the game searches, its model information read by the game, taken away) and whether → is held for the
   game (`nn::hid:`). `SMO_NERVELOG=HelpAmiibo` shows the game's amiibo mode (Wait, CountHold, Active, IconClose).

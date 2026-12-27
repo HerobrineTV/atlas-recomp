@@ -553,6 +553,11 @@ static void check_config(int force) {             /* lock held */
     if (memcmp(before, g_cfg.pguid, sizeof before) || memcmp(bn, g_cfg.pnone, sizeof bn)) reassign_all();
 }
 
+void nnpad_before_steam(void) {                     /* coop_net.c, before SteamAPI_Init: SDL's pads (not with the XInput backend) */
+    const char *b = getenv("SMO_PAD_BACKEND"), *x = getenv("SMO_XINPUT_SYNTH");
+    if ((b && !_stricmp(b, "xinput")) || (x && x[0] == '1')) return;
+    nnpad_init();
+}
 int nnpad_init(void) {
     lock();
     if (g_inited) { unlock(); return g_sdl_ok; }
@@ -569,6 +574,16 @@ int nnpad_init(void) {
     SDL_SetJoystickEventsEnabled(false); SDL_SetGamepadEventsEnabled(false);       /* state is read directly; events would only fill a queue */
     g_sdl_ok = 1;
     poll_devices();
+    if (getenv("SMO_PAD_DEBUG")) {                     /* what SDL sees: its joysticks and the HID devices */
+        int n = 0; SDL_JoystickID *ids = SDL_GetJoysticks(&n);
+        printf("nn::pad: debug: %d joystick(s) (%s)\n", n, SDL_GetError());
+        for (int k = 0; k < n && ids; k++) printf("nn::pad: debug:   %u %s\n", (unsigned)ids[k], SDL_GetJoystickNameForID(ids[k]) ? SDL_GetJoystickNameForID(ids[k]) : "?");
+        SDL_free(ids);
+        SDL_hid_device_info *h = SDL_hid_enumerate(0, 0), *it; int all = 0;
+        for (it = h; it; it = it->next) { all++; if (it->usage_page == 1 && (it->usage == 4 || it->usage == 5 || it->usage == 8))
+            printf("nn::pad: debug:   HID %04x:%04x usage %x/%x %ls\n", it->vendor_id, it->product_id, it->usage_page, it->usage, it->product_string ? it->product_string : L""); }
+        printf("nn::pad: debug: %d HID controller(s) (%s)\n", all, SDL_GetError()); SDL_hid_free_enumeration(h);
+    }
     say("nn::pad: SDL %d.%d.%d ready (no video); %s\n", SDL_GetVersion() / 1000000, SDL_GetVersion() / 1000 % 1000, SDL_GetVersion() % 1000, g_cfg.path);
     unlock();
     return 1;
@@ -582,6 +597,16 @@ void nnpad_poll(int force) {
     g_last_poll = t;
     poll_devices();
     check_config(force);
+    if (getenv("SMO_PAD_DEBUG")) {                     /* a pad's motion sensor every 5 s: its state still comes in */
+        static ULONGLONG at;
+        if (GetTickCount64() - at > 5000) {
+            at = GetTickCount64();
+            for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && g_dev[i].gp && g_dev[i].has_accel) {
+                float v[3] = {0, 0, 0}; SDL_GetGamepadSensorData(g_dev[i].gp, SDL_SENSOR_ACCEL, v, 3);
+                printf("nn::pad: debug: \"%s\" accel %.4f %.4f %.4f\n", g_dev[i].name, v[0], v[1], v[2]);
+            }
+        }
+    }
     unlock();
 }
 

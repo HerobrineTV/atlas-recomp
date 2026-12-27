@@ -37,6 +37,7 @@ enum {
     COOP_MSG_ENEMY_STATE,            /*   the enemies a game runs, 20 a second, unreliable (coop_enemy.c) */
     COOP_MSG_ENEMY_OWNERS,           /*   which game runs which enemy of the stage */
     COOP_MSG_ENEMY_CLAIM,            /*   a game took an enemy over (its Mario hit it) */
+    COOP_MSG_ENEMY_DEAD,             /*   the enemies a game saw defeated in this stage, and how long it is there, every second */
     COOP_MSG_WORLD_FIRST  = 0x300,   /* stage 4: stage / kingdom changes, moons, world state */
     COOP_MSG_MOON         = 0x300,   /*   a moon a player got (coop_world.c), reliable */
     COOP_MSG_WORLD,                  /*   host: its kingdom and stage, for "follow the host" */

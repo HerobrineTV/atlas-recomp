@@ -153,6 +153,10 @@ static int steam_open(void) {
         return 0;
     }
     char err[1024] = "";
+    /* the pads first: once the Steam API runs in this process, Steam Input hides the controllers it handles (a
+     * PlayStation pad) from the device lists, and gives app 480 no virtual pad for them: the game saw no controller
+     * and got no input. Opened before, SDL keeps them. */
+    { void nnpad_before_steam(void); nnpad_before_steam(); }
     int ok = S.init_flat ? S.init_flat(err) == 0 : S.init_old();
     if (!ok) { printf("coop: Steam did not start%s%s (is the Steam client running and signed in?)\n", err[0] ? ": " : "", err); return 0; }
     S.md_init();

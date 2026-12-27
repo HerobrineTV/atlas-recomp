@@ -3971,7 +3971,11 @@ static VkImageView tag_swap_view_locked(uint32_t index) {
     }
     return g_tp.swv[index];
 }
-static void tags_draw(uint32_t index) {
+/* the name tags in two steps: tags_prepare on the render thread (the pictures, uploaded in R.cmd; what to draw is kept in
+ * g_tagpub), tags_blit with any command buffer (the render thread's present, or the frame interpolation's presenter, which
+ * shows the pictures in between: without it, the name tags were not drawn with frame_interpolation on) */
+static struct { volatile LONG n; int vi; float xy[NTAG * 2]; } g_tagpub;
+static void tags_prepare(void) {
     char nm[NTAG][64]; float xy[NTAG * 2];
     int n = coop_name_tags(nm, xy, NTAG - 2), W = (int)V.extent.width, H = (int)V.extent.height, any = 0, vi = -1, round = -1, hint = -1;
     if (n < 0) n = 0;
@@ -3979,9 +3983,7 @@ static void tags_draw(uint32_t index) {
     if (ver) { vi = n++; snprintf(nm[vi], 64, "%s", ver); }
     else if (n < NTAG && coop_mode_line(nm[n], 64)) { round = n++; xy[round * 2] = 0.5f; xy[round * 2 + 1] = 0.985f;   /* the round: bottom centre */
         if (n < NTAG && coop_mode_hint(nm[n], 64)) { hint = n++; xy[hint * 2] = 0.5f; xy[hint * 2 + 1] = 0.925f; } }   /* above it: the button for another object */
-    if (n <= 0 || !tag_pipeline()) return;
-    VkImageView sv = tag_swap_view(index);
-    if (!sv) return;
+    if (n <= 0 || !tag_pipeline()) { InterlockedExchange(&g_tagpub.n, 0); return; }
     for (int i = 0; i < n; i++) {                      /* the pictures first: no copies inside the rendering */
         TagPic *t = &g_tag[i];
         if (!t->img) {
@@ -4018,18 +4020,28 @@ static void tags_draw(uint32_t index) {
         }
         if (t->ok > 0) any = 1;
     }
-    if (!any) return;
-    image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (!any) { InterlockedExchange(&g_tagpub.n, 0); return; }
+    memcpy(g_tagpub.xy, xy, sizeof(float) * 2 * (size_t)n); g_tagpub.vi = vi;
+    InterlockedExchange(&g_tagpub.n, n);
+}
+static void tags_blit(VkCommandBuffer cb, uint32_t index) {
+    int n = (int)g_tagpub.n, vi = g_tagpub.vi, W = (int)V.extent.width, H = (int)V.extent.height;
+    float xy[NTAG * 2];
+    if (n <= 0 || !g_tp.pipe) return;
+    memcpy(xy, g_tagpub.xy, sizeof(float) * 2 * (size_t)n);
+    VkImageView sv = tag_swap_view(index);
+    if (!sv) return;
+    swap_barrier(cb, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     ca.imageView = sv; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea.extent = V.extent; ri.layerCount = 1; ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
-    vkCmdBeginRendering(R.cmd, &ri);
-    vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_tp.pipe); R.pipe_bound = NULL; R.dyn_dirty = 1;
+    vkCmdBeginRendering(cb, &ri);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_tp.pipe); if (cb == R.cmd) { R.pipe_bound = NULL; R.dyn_dirty = 1; }
     VkViewport vw = {0, 0, (float)W, (float)H, 0, 1};
     VkRect2D sc = {{0, 0}, V.extent};
-    vkCmdSetViewport(R.cmd, 0, 1, &vw);
-    vkCmdSetScissor(R.cmd, 0, 1, &sc);
+    vkCmdSetViewport(cb, 0, 1, &vw);
+    vkCmdSetScissor(cb, 0, 1, &sc);
     for (int i = 0; i < n; i++) {
         TagPic *t = &g_tag[i];
         if (t->ok <= 0) continue;
@@ -4040,13 +4052,14 @@ static void tags_draw(uint32_t index) {
         VkDescriptorImageInfo ii = {g_tp.smp, t->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         wr.dstBinding = 0; wr.descriptorCount = 1; wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &ii;
-        vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_tp.layout, 0, 1, &wr);
-        vkCmdPushConstants(R.cmd, g_tp.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
-        vkCmdDraw(R.cmd, 4, 1, 0, 0);
+        vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_tp.layout, 0, 1, &wr);
+        vkCmdPushConstants(cb, g_tp.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
+        vkCmdDraw(cb, 4, 1, 0, 0);
     }
-    vkCmdEndRendering(R.cmd);
-    image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdEndRendering(cb);
+    swap_barrier(cb, V.images[index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 }
+static void tags_draw(uint32_t index) { tags_prepare(); tags_blit(R.cmd, index); }
 static void panel_blit(uint32_t index);
 static void panel_draw(uint32_t index) {
     int W = (int)V.extent.width, H = (int)V.extent.height, pw = W * 8 / 10, ph = H * 64 / 720;
@@ -4380,7 +4393,7 @@ swap: ;
         if (O.swap_bad) { ofx_drain(); cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); InterlockedExchange(&O.swap_bad, 0); }
         int c4[4];
         present_crop(j, vt, c4);
-        cmd_begin(); dbg_prepare();                 /* PC port: the overlay's picture, in the submission ofx_present makes */
+        cmd_begin(); dbg_prepare(); if (g_ovl.thick < 8) tags_prepare(); else InterlockedExchange(&g_tagpub.n, 0);   /* PC port: the name tags and the overlay's picture, in the submission ofx_present makes */
         if ((V.swapchain || swapchain_create()) && ofx_present(vt, c4)) { InterlockedIncrement64(&g_wd_try); InterlockedIncrement64(&g_vk_frames); g_wd_beat = tk(); goto shown; }
     }
     if (O.thread) { ofx_drain(); O.have_prev = 0; InterlockedExchange(&O.swap_bad, 0); }      /* this present is the render thread's own */

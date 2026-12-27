@@ -30,7 +30,7 @@
 #define PER_MSG  13                                         /* states in one message (~1 KB) */
 #define NOBODY   255                                        /* no owner told yet: run here */
 #define SWITCH_MARGIN 500.0f                                /* 5 m nearer before an enemy changes owner */
-enum { EF_ALIVE = 1, EF_LOCK = 2, EF_HACKED = 4 };
+enum { EF_ALIVE = 1, EF_LOCK = 2, EF_HACKED = 4, EF_BACK = 8, EF_HIDDEN = 16 };   /* EF_BACK: defeated, then back by its own code (owner) */
 
 #pragma pack(push, 1)
 typedef struct { uint32_t hash; uint8_t count; uint8_t pad[3]; } StateHead;     /* COOP_MSG_ENEMY_STATE, then count of: */
@@ -44,6 +44,7 @@ typedef struct {
 } StateEntry;
 typedef struct { uint32_t hash; uint16_t n; uint8_t pad[2]; uint8_t owner[MAX_EN]; } Owners;   /* COOP_MSG_ENEMY_OWNERS */
 typedef struct { uint32_t hash; uint16_t idx; uint8_t index; uint8_t pad; } Claim;           /* COOP_MSG_ENEMY_CLAIM */
+typedef struct { uint32_t hash; uint32_t age; uint8_t bits[MAX_EN / 8]; } Dead;              /* COOP_MSG_ENEMY_DEAD: ms in the stage */
 #pragma pack(pop)
 
 typedef struct {
@@ -63,6 +64,10 @@ typedef struct {
     uint64_t init_nerve;                                    /* its nerve when the stage was made (a waiting one) */
     float home[3];                                          /* where the stage put it */
     DWORD sunk_since;                                       /* a Chain Chomp owned here far below home since then */
+    /* defeated: seen alive, then dead (here or as told); ever_defeated: that happened in this game's stage; back: alive
+     * again after that. See "dead stays dead" (coop_enemy_tick). */
+    int seen_alive, defeated, ever_defeated, back;
+    int we_hid;                                             /* a copy: its model hidden and its sensors off here, as at its owner */
 } Enemy;
 
 /* Nerves of a capture. A captured enemy goes through nerves of its own (captured, let go, getting up) whose code needs
@@ -76,6 +81,15 @@ static int nerve_normal(uint64_t nv) { for (int i = 0; i < g_nnormal; i++) if (g
 static void nerve_seen(const void *ep, uint64_t nv);
 
 static Enemy g_en[MAX_EN];
+/* dead stays dead: a game that makes the stage again (its player died, or came back through a loading zone) has all its
+ * enemies alive at their places. Told on as alive, the others' copies of enemies defeated long ago came back there as
+ * ghosts that could not be hit. So every game in the stage tells each second which enemies it saw defeated and how long
+ * it is in the stage (COOP_MSG_ENEMY_DEAD). An enemy alive here that a game in the stage longer saw defeated, and this
+ * game never did, goes (it was defeated before this game came); a copy here of an enemy this game saw defeated does not
+ * come back for an owner that came later (unless the owner's own code brought it back: EF_BACK). */
+static DWORD g_made_at;
+static struct { uint64_t from; uint32_t age; int fresh; uint8_t bits[MAX_EN / 8]; } g_in_dead[COOP_MAX_PLAYERS];
+static uint32_t g_age_of[256]; static DWORD g_age_at[256];   /* by player index: its time in the stage, told then */
 static int g_nen;
 static void nerve_seen(const void *ep, uint64_t nv) {       /* nv on enemy e: learnt as a normal nerve if e was never captured */
     const Enemy *e = (const Enemy *)ep;
@@ -106,7 +120,8 @@ static int g_nin_claim;
 
 static struct {
     uint64_t get_trans, get_quat, set_trans, set_quat, start_action, exist_action, action_name, is_alive, get_frame,
-             set_frame, model_name, has_model, vel_zero, del_effects, effect_keeper, no_clip, clip, is_no_clip, reset_pos;
+             set_frame, model_name, has_model, vel_zero, del_effects, effect_keeper, no_clip, clip, is_no_clip, reset_pos,
+             is_hide, hide, show, sens_on, sens_off;
 } F;
 
 /* ---- the list */
@@ -133,9 +148,19 @@ void coop_enemy_register(Ctx *c, uint64_t actor) {
     (void)c;
     g_build[g_nbuild++] = actor;
 }
-/* not shared although they have an enemy sensor: the blocks of the 2D sections (map parts) */
+/* not shared although they have an enemy sensor: the blocks of the 2D sections (map parts), and the bosses with what they
+ * throw and shoot. A boss fight is a long chain of nerves with its own counters (hits taken, phase, the battle's demos,
+ * the camera, the arena's parts) that only the boss's own code keeps: copied to another game by nerve and position it
+ * was skipped there or stood frozen in a demo, and taken over by a game whose player came nearer it fell through its
+ * arena. Each game fights its own boss, as alone; the moon it leaves is shared. */
 static int not_shared(const char *m) {
-    return m && !strncmp(m, "Block", 5);
+    static const char *const k_boss[] = {
+        "Block", "Boss", "Koopa", "Stacker", "CapThrower", "BombTail", "Breeda", "FireBlower", "GiantWanderBoss",
+        "SmallWanderBoss", "GolemClimb", "Mofumofu", "Kakku",
+    };
+    if (!m) return 0;
+    for (size_t i = 0; i < sizeof k_boss / sizeof k_boss[0]; i++) if (!strncmp(m, k_boss[i], strlen(k_boss[i]))) return 1;
+    return 0;
 }
 void coop_enemy_stage_gone(void) {                         /* a new stage is being made: the old actors are gone */
     g_nen = 0;
@@ -171,6 +196,8 @@ void coop_enemy_stage_made(Ctx *c) {
     EnterCriticalSection(&g_lock);
     g_net_hash = g_hash;
     memset(g_in, 0, sizeof g_in); g_in_owners_fresh = 0; g_nin_claim = 0;
+    memset(g_in_dead, 0, sizeof g_in_dead); memset(g_age_at, 0, sizeof g_age_at);
+    g_made_at = GetTickCount();
     LeaveCriticalSection(&g_lock);
     printf("coop: %d enemies shared in this stage (list %08x)\n", g_nen, g_hash);
 }
@@ -201,7 +228,7 @@ static void send_owners(void) {
     coop_send(0, COOP_MSG_ENEMY_OWNERS, &m, (uint32_t)(8 + g_nen), 1);
 }
 
-static void pull(const CoopPlayer *pl, int npl, DWORD now) {
+static void pull(Ctx *c, const CoopPlayer *pl, int npl, DWORD now) {
     static StateEntry st[MAX_EN]; static uint64_t from[MAX_EN]; static int fresh[MAX_EN];
     Owners ow; int ow_fresh;
     struct { uint16_t idx; uint64_t from; } cl[32]; int ncl;
@@ -209,7 +236,27 @@ static void pull(const CoopPlayer *pl, int npl, DWORD now) {
     for (int i = 0; i < g_nen; i++) { fresh[i] = g_in[i].fresh; if (fresh[i]) { st[i] = g_in[i].st; from[i] = g_in[i].from; g_in[i].fresh = 0; } }
     ow_fresh = g_in_owners_fresh; if (ow_fresh) ow = g_in_owners; g_in_owners_fresh = 0;
     ncl = g_nin_claim; memcpy(cl, g_in_claim, sizeof cl[0] * (size_t)ncl); g_nin_claim = 0;
+    static struct { uint64_t from; uint32_t age; int fresh; uint8_t bits[MAX_EN / 8]; } dead[COOP_MAX_PLAYERS];
+    memcpy(dead, g_in_dead, sizeof dead);
+    for (int k = 0; k < COOP_MAX_PLAYERS; k++) g_in_dead[k].fresh = 0;
     LeaveCriticalSection(&g_lock);
+    uint32_t mine = now - g_made_at;
+    for (int k = 0; k < COOP_MAX_PLAYERS; k++) {             /* dead stays dead (above) */
+        if (!dead[k].fresh) continue;
+        int who = index_of(pl, npl, dead[k].from);
+        if (who < 0 || who > 255) continue;
+        g_age_of[who] = dead[k].age; g_age_at[who] = now;
+        if (dead[k].age < mine + 2000) continue;            /* it came after this game (or with it): this game saw what it saw */
+        for (int i = 0; i < g_nen; i++) {
+            Enemy *e = &g_en[i];
+            if (!(dead[k].bits[i >> 3] & (1 << (i & 7))) || e->ever_defeated) continue;
+            if (!(gcall(c, F.is_alive, e->actor, 0, 0, 0) & 1)) continue;
+            uint64_t vt = *(uint64_t *)(uintptr_t)e->actor;
+            gcall(c, *(uint64_t *)(uintptr_t)(vt + 40), e->actor, 0, 0, 0);   /* kill */
+            e->seen_alive = e->defeated = e->ever_defeated = 1; e->back = 0;
+            if (getenv("SMO_ENEMY_DEBUG")) printf("coop: enemy %d was defeated before this game came (player %d saw it): gone here too\n", i, who);
+        }
+    }
     for (int k = 0; k < ncl; k++) {                         /* another game took an enemy */
         int who = index_of(pl, npl, cl[k].from);
         if (who < 0 || cl[k].idx >= g_nen) continue;
@@ -250,6 +297,7 @@ static void arbitrate(Ctx *c, DWORD now, const int *idx, float (*pos)[3], int n)
             if (here >= 0 && now < e->lock_until) continue;
             int alive = (int)(gcall(c, F.is_alive, e->actor, 0, 0, 0) & 1);
             if (here >= 0 && !alive) continue;               /* the dead stay with whoever has them */
+            if (here >= 0 && (e->we_hid || (F.is_hide && (gcall(c, F.is_hide, e->actor, 0, 0, 0) & 1)))) continue;   /* the hidden too */
             const float *p = (const float *)(uintptr_t)gcall(c, F.get_trans, e->actor, 0, 0, 0);
             if (!p) continue;
             int best = 0; float bd = 1e30f, od = 1e30f;
@@ -261,10 +309,10 @@ static void arbitrate(Ctx *c, DWORD now, const int *idx, float (*pos)[3], int n)
             }
             if (getenv("SMO_ENEMY_DEBUG") && g_frame % 240 == 0)
                 printf("coop: enemy %d owner %d alive %d: nearest player %d at %.0f, owner at %.0f\n", i, e->owner, alive, idx[best], bd, od);
-            /* a Chain Chomp on its chain does not change owner for every step: its body and chain are set up again on
-             * each change (see the takeover below), so it changes only when the other player is clearly nearer */
-            float margin = e->heavy ? SWITCH_MARGIN * 3 : SWITCH_MARGIN; DWORD hold = e->heavy ? 5000 : 1000;
-            if (here < 0 || (best != here && od - bd > margin && now - e->switched > hold)) {
+            /* a Chain Chomp stays with its owner while that one is in the stage: every change of owner set it up again
+             * from the position told, and now and then it fell through the floor there (a capture still takes it) */
+            float margin = SWITCH_MARGIN; DWORD hold = 1000;
+            if (here < 0 || (!e->heavy && best != here && od - bd > margin && now - e->switched > hold)) {
                 e->owner = (uint8_t)idx[best]; e->switched = now; e->told = 0; e->placed = 0;
                 g_owners_dirty = 1;
             }
@@ -281,7 +329,21 @@ static void apply(Ctx *c) {
         uint64_t a = e->actor, vt = *(uint64_t *)(uintptr_t)a;
         int alive = (int)(gcall(c, F.is_alive, a, 0, 0, 0) & 1), want = e->st.flags & EF_ALIVE;
         if (alive && !want) gcall(c, *(uint64_t *)(uintptr_t)(vt + 40), a, 0, 0, 0);          /* kill */
-        else if (!alive && want) { gcall(c, *(uint64_t *)(uintptr_t)(vt + 24), a, 0, 0, 0); e->placed = 0; }   /* appear */
+        else if (!alive && want) {
+            DWORD now = GetTickCount();
+            uint32_t mine = now - g_made_at, theirs = g_age_of[e->owner] + (now - g_age_at[e->owner]);
+            int later = g_age_at[e->owner] && now - g_age_at[e->owner] < 5000 && theirs + 2000 < mine;
+            if (e->defeated && !(e->st.flags & EF_BACK) && later) {   /* dead stays dead: alive only in a stage made after it fell */
+                if (getenv("SMO_ENEMY_DEBUG") && g_frame % 240 == 0) printf("coop: enemy %d stays defeated here (its owner %d made the stage later)\n", i, e->owner);
+            } else { gcall(c, *(uint64_t *)(uintptr_t)(vt + 24), a, 0, 0, 0); e->placed = 0; }   /* appear */
+        }
+        if (F.is_hide && want) {                            /* hidden at its owner (defeated, waiting to come back): here too */
+            int hid = (e->st.flags & EF_HIDDEN) != 0;
+            if (hid && !e->we_hid) { gcall(c, F.hide, a, 0, 0, 0); gcall(c, F.sens_off, a, 0, 0, 0); e->we_hid = 1;
+                if (getenv("SMO_ENEMY_DEBUG")) printf("coop: enemy %d hidden as at its owner %d\n", i, e->owner); }
+            else if (!hid && e->we_hid) { gcall(c, F.show, a, 0, 0, 0); gcall(c, F.sens_on, a, 0, 0, 0); e->we_hid = 0;
+                if (getenv("SMO_ENEMY_DEBUG")) printf("coop: enemy %d shown again as at its owner %d\n", i, e->owner); }
+        } else if (!want) e->we_hid = 0;
         /* not a capture's nerves: its code there needs the capturing player, who is not in this game */
         uint64_t nv = e->st.nerve;
         if (want && !(e->st.flags & EF_HACKED) && nv != e->nerve && nv >= 0x7100000000ULL && nv < 0x7103000000ULL
@@ -333,6 +395,10 @@ static void send_owned(Ctx *c, DWORD now, int hacked) {
             uint64_t a = e->actor;
             int alive = (int)(gcall(c, F.is_alive, a, 0, 0, 0) & 1);
             uint8_t fl = alive ? EF_ALIVE : 0;
+            if (alive && e->back) fl |= EF_BACK;
+            /* defeated but not dead: most enemies wait hidden, without sensors, until they come back at their place
+             * (EnemyStateReset). The copies did not hide (that is the owner's code) and stood there as ghosts. */
+            if (alive && F.is_hide && (gcall(c, F.is_hide, a, 0, 0, 0) & 1)) fl |= EF_HIDDEN;
             if (i == hacked) { e->hacked_until = now + 2000; e->ever_hacked = 1; }
             if (now < e->hacked_until) fl |= EF_LOCK | EF_HACKED;
             else if (now - e->claimed < 3000) fl |= EF_LOCK;
@@ -383,7 +449,39 @@ void coop_enemy_tick(Ctx *c) {
     if (arbiter != g_arbiter) { g_arbiter = arbiter; g_owners_dirty = 1; }
     if (getenv("SMO_ENEMY_DEBUG") && g_frame % 240 == 0)
         for (int k = 0; k < n; k++) printf("coop: player %d at %.0f %.0f %.0f%s\n", idx[k], pos[k][0], pos[k][1], pos[k][2], k ? "" : " (me)");
-    pull(pl, npl, now);
+    for (int i = 0; i < g_nen; i++) {                      /* dead stays dead: what this game saw */
+        Enemy *e = &g_en[i];
+        if (gcall(c, F.is_alive, e->actor, 0, 0, 0) & 1) { if (e->defeated) { e->defeated = 0; e->back = 1; } e->seen_alive = 1; }
+        else if (e->seen_alive && !e->defeated) { e->defeated = e->ever_defeated = 1; e->back = 0; }
+    }
+    {   static DWORD sent;
+        if (now - sent >= 1000) {
+            Dead m; memset(&m, 0, sizeof m);
+            m.hash = g_hash; m.age = now - g_made_at;
+            for (int i = 0; i < g_nen; i++) if (g_en[i].defeated) m.bits[i >> 3] |= (uint8_t)(1 << (i & 7));
+            coop_send(0, COOP_MSG_ENEMY_DEAD, &m, sizeof m, 0);
+            sent = now;
+        }
+    }
+    pull(c, pl, npl, now);
+    {   /* TEST AID: SMO_TEST_KILL=<n>: once two players are in the stage for 600 frames, this game kills n enemies it runs
+         * (once per stage made): with a stage made again elsewhere (SMO_TEST_DIE_AT), dead stays dead */
+        static int together; static uint32_t done_hash;
+        const char *t = getenv("SMO_TEST_KILL"), *th = getenv("SMO_TEST_HIDE");   /* SMO_TEST_HIDE=<n>: n more hidden without sensors, as defeated ones wait */
+        together = n > 1 ? together + 1 : 0;
+        if ((t || th) && together == 600 && done_hash != g_hash) {
+            int kills = t ? atoi(t) : 0, left = kills + (th ? atoi(th) : 0); done_hash = g_hash;
+            for (int i = 0; i < g_nen && left > 0; i++) {
+                int hide = left <= (th ? atoi(th) : 0) && !(left <= 0);
+                Enemy *e = &g_en[i];
+                if (e->owner != g_me || !(gcall(c, F.is_alive, e->actor, 0, 0, 0) & 1)) continue;
+                uint64_t vt = *(uint64_t *)(uintptr_t)e->actor;
+                if (hide && F.is_hide) { gcall(c, F.hide, e->actor, 0, 0, 0); gcall(c, F.sens_off, e->actor, 0, 0, 0); }
+                else gcall(c, *(uint64_t *)(uintptr_t)(vt + 40), e->actor, 0, 0, 0);
+                printf("coop: TEST: enemy %d %s here\n", i, hide ? "hidden" : "killed"); left--;
+            }
+        }
+    }
     int hacked = lookup(coop_player_local(2));             /* a capture: always this game's */
     if (hacked >= 0 && g_en[hacked].owner != g_me) claim(hacked);
     if (hacked >= 0) g_en[hacked].ever_hacked = 1;
@@ -409,6 +507,10 @@ void coop_enemy_tick(Ctx *c) {
                 e->nerve = e->init_nerve;
                 printf("coop: enemy %d taken over in a nerve of a capture (%llx): it starts again in its first nerve\n", i, (unsigned long long)cur);
             }
+        }
+        if (e->was_remote && !r && e->we_hid) {             /* taken over while hidden: its own code shows it again when it comes back */
+            if (!(e->st.flags & EF_HIDDEN)) { gcall(c, F.show, e->actor, 0, 0, 0); gcall(c, F.sens_on, e->actor, 0, 0, 0); }
+            e->we_hid = 0;
         }
         e->was_remote = r;
     }
@@ -473,9 +575,10 @@ void coop_enemy_tick(Ctx *c) {
             if (remote(e)) printf(", told %.0f %.0f %.0f\n", e->st.pos[0], e->st.pos[1], e->st.pos[2]);
         }
     if (getenv("SMO_ENEMY_DEBUG") && g_frame % 120 == 0) {
-        int mine = 0, other = 0, free_ = 0;
-        for (int i = 0; i < g_nen; i++) { if (g_en[i].owner == g_me) mine++; else if (g_en[i].owner == NOBODY) free_++; else other++; }
-        printf("coop: enemies: %d mine, %d others', %d free; %d players here, arbiter %d\n", mine, other, free_, n, arbiter);
+        int mine = 0, other = 0, free_ = 0, alive = 0, def = 0;
+        for (int i = 0; i < g_nen; i++) { if (g_en[i].owner == g_me) mine++; else if (g_en[i].owner == NOBODY) free_++; else other++;
+            alive += (int)(gcall(c, F.is_alive, g_en[i].actor, 0, 0, 0) & 1); def += g_en[i].defeated; }
+        printf("coop: enemies: %d mine, %d others', %d free; %d alive, %d defeated; %d players here, arbiter %d\n", mine, other, free_, alive, def, n, arbiter);
     }
 }
 
@@ -504,6 +607,12 @@ static void message_hook(Ctx *c, void (*original)(Ctx *c)) {       /* sendMsgSen
     uint64_t sender = c->x[1], receiver = c->x[2];
     int i = g_nen && g_me >= 0 ? lookup(receiver ? *(uint64_t *)(uintptr_t)(receiver + 64) : 0) : -1;   /* HitSensor: its actor */
     if (i < 0 || g_en[i].owner == g_me || g_en[i].owner == NOBODY) { original(c); return; }
+    {   /* captured by another player: this game's Mario, Cappy or capture do not reach it (a throw would capture it a
+         * second time, a stomp would take it away from its player); it hits no one either (attack_hook) */
+        uint64_t from = sender ? *(uint64_t *)(uintptr_t)(sender + 64) : 0;
+        int mine = from && (from == coop_player_local(0) || from == coop_player_local(1) || from == coop_player_local(2));
+        if (mine && remote(&g_en[i]) && (g_en[i].st.flags & EF_HACKED)) { c->x[0] = 0; return; }
+    }
     uint64_t nk = remote(&g_en[i]) ? *(uint64_t *)(uintptr_t)(g_en[i].actor + 144) : 0;
     if (nk) *(uint64_t *)(uintptr_t)(nk + 16) = 0;         /* not run here: no change of nerve pending */
     original(c);
@@ -563,6 +672,14 @@ void coop_enemy_message(uint64_t from, int type, const uint8_t *d, uint32_t size
             if (o.n > MAX_EN) o.n = MAX_EN;
             g_in_owners = o; g_in_owners_fresh = 1;
         }
+    } else if (type == COOP_MSG_ENEMY_DEAD && size >= sizeof(Dead)) {
+        Dead m; memcpy(&m, d, sizeof m);
+        if (m.hash == g_net_hash) {
+            int k = -1;
+            for (int j = 0; j < COOP_MAX_PLAYERS && k < 0; j++) if (g_in_dead[j].from == from) k = j;
+            for (int j = 0; j < COOP_MAX_PLAYERS && k < 0; j++) if (!g_in_dead[j].from) k = j;
+            if (k >= 0) { g_in_dead[k].from = from; g_in_dead[k].age = m.age; memcpy(g_in_dead[k].bits, m.bits, sizeof m.bits); g_in_dead[k].fresh = 1; }
+        }
     } else if (type == COOP_MSG_ENEMY_CLAIM && size >= sizeof(Claim)) {
         Claim m; memcpy(&m, d, sizeof m);
         if (m.hash == g_net_hash && g_nin_claim < 32) { g_in_claim[g_nin_claim].idx = m.idx; g_in_claim[g_nin_claim].from = from; g_nin_claim++; }
@@ -586,6 +703,12 @@ void coop_enemy_install(void) {
     F.has_model = modapi_symbol("_ZN2al12isExistModelEPKNS_9LiveActorE");
     F.vel_zero = modapi_symbol("_ZN2al15setVelocityZeroEPNS_9LiveActorE");
     F.reset_pos = modapi_symbol("_ZN2al13resetPositionEPNS_9LiveActorERKN4sead7Vector3IfEE");
+    F.is_hide = modapi_symbol("_ZN2al11isHideModelEPKNS_9LiveActorE");
+    F.hide = modapi_symbol("_ZN2al9hideModelEPNS_9LiveActorE");
+    F.show = modapi_symbol("_ZN2al9showModelEPNS_9LiveActorE");
+    F.sens_on = modapi_symbol("_ZN2al18validateHitSensorsEPNS_9LiveActorE");
+    F.sens_off = modapi_symbol("_ZN2al20invalidateHitSensorsEPNS_9LiveActorE");
+    if (!F.is_hide || !F.hide || !F.show || !F.sens_on || !F.sens_off) F.is_hide = 0;   /* then hidden enemies are not told */
     F.del_effects = modapi_symbol("_ZN2al15deleteEffectAllEPNS_16IUseEffectKeeperE");
     F.effect_keeper = modapi_symbol("_ZNK2al9LiveActor15getEffectKeeperEv");
     F.no_clip = modapi_symbol("_ZN2al18invalidateClippingEPNS_9LiveActorE");

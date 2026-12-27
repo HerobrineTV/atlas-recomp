@@ -198,6 +198,10 @@ The other games show it as a puppet in the same stage:
   other player's; speed and blend are taken from what that animator has, since `startAnim` resets them without a call.
 - **Cappy:** the cap model `HackCap` uses (`PlayerFunction::createCapModelName`), made as for a demo (the stage's update
   lists have no room for a second player cap) and moved, turned and spun by the puppet code.
+- **How many:** puppets can only be made while a stage is made, so each stage makes enough for the session (the host's
+  player count minus one; at least 3, also without a session, for one begun in this stage). Before, a stage made one per
+  player there: a player who joined later, or a third and fourth one, stayed unseen until the next loading zone. A
+  puppet whose player is in another stage goes to a player here who has none.
 - **Costume:** each puppet is made in the costume its player had when the stage was made. A costume changed later shows
   from the next stage on: the game makes actors only while a stage is made.
 - **Captures:** every enemy that can be captured registers itself while the stage is made
@@ -213,7 +217,9 @@ capturing player's cap is shown on it the same way. While hiding (hide and seek,
 Each puppet has its player's name (Steam name, or the name given over UDP) above its head: white letters with a dark
 rim, nothing around them. `coop_player.c` puts it on screen with the camera's view and projection, `debug_menu.c` draws
 the letters into a picture with alpha, `nvn_vk_draw.c` draws that into the swapchain image with blending (two small
-shader stages made at run time with `smo_glslang.dll`). It is not hidden behind walls. In hide and seek there are none
+shader stages made at run time with `smo_glslang.dll`); with frame interpolation on, the presenter thread draws them on
+every picture it shows (before, only the render thread's own present did, so with interpolation there were none). It is
+not hidden behind walls. In hide and seek there are none
 (the seekers find the others by looking). `SMO_NAME_TAGS=0` turns them off.
 
 ## Game modes
@@ -310,6 +316,23 @@ there.
   needs the capturing player. Copied to another game and run there later, such a nerve waits forever: the enemy stood
   frozen and could not be captured again. Each game learns per stage which nerves only captured enemies have had; those
   are not copied, and an enemy taken over in one starts again in the nerve it had when the stage was made.
+- **Bosses are not shared:** every game fights its own (names beginning with Boss, Koopa, Stacker, CapThrower,
+  BombTail, Breeda, FireBlower, GiantWanderBoss, SmallWanderBoss, GolemClimb, Mofumofu, Kakku, Block). A boss copied
+  from another game changed owner when another player came nearer, and its fight (demos, phases) broke: fights skipped,
+  cutscenes that froze, bosses that fell through the floor. Its moon is shared as any moon. A Chain Chomp keeps its
+  owner while that player is in the stage (handed over by distance it fell through the map).
+- **Defeated, waiting to come back:** most enemies are not killed when defeated: they wait hidden and without sensors
+  until they come back at their place (`EnemyStateReset`). That hiding is the owner's code, so the copies stood there as
+  ghosts that could not be hit. The owner now tells it (`EF_HIDDEN`), and the copies hide their model and turn their
+  sensors off until it shows again.
+- **Dead stays dead:** a game that makes the stage again (its player died, or came back through a loading zone) has all
+  enemies alive. Every game in the stage tells each second which enemies it saw defeated and how long it is in the stage
+  (`COOP_MSG_ENEMY_DEAD`); an enemy alive in a game that came later, which a game there longer saw defeated, goes there
+  too, and a copy does not come back for an owner that made the stage later (unless the owner's own code brought it
+  back: `EF_BACK`). `SMO_TEST_KILL=<n>` / `SMO_TEST_HIDE=<n>` (TEST) kill or hide n enemies a game runs once two players
+  are together for 600 frames; `SMO_TEST_DIE_AT=<stage frame>` lets Mario die then.
+- **Captured by another player:** an enemy another game has captured takes no hits, captures or pushes from this game's
+  Mario, Cappy or capture.
 - **Not shared:** what an enemy drops (coins, hearts) appears in the game that defeated it, for that player; the
   effects an enemy's action plays come with the action everywhere, effects its code starts by itself only at the owner;
   enemies made later in the stage (shot, spawned) run in each game alone.
@@ -362,7 +385,8 @@ same coin in their save (count and save request as the game does) and a coin wit
 (`COOP_MSG_COIN`), also on the 2D walls. `SMO_WORLD_PURPLE_AT=<s>:<first>:<n>` (TEST) lets this game collect n of them and
 logs the count and the coins still there.
 
-**Broken objects:** rocks, walls and crates of the map (`BreakMapParts`), brick blocks (3D and 2D), crystals and cacti
+**Broken objects:** rocks, walls and crates of the map (`BreakMapParts`), brick blocks (3D and 2D), crystals, cacti, the
+wooden and cardboard boxes (`FrailBox`, `CardboardBox`), poles, breakable cars and walls, and the coin rings (`CoinRing`)
 are listed with their placement id when made. One that dies in a game is told to the others (`COOP_MSG_BREAK`), where
 the one with that id in the same stage goes away; what it held stays with the player who broke it. As in a game alone
 they are back when the stage is made again.
@@ -392,6 +416,11 @@ player changed them.
 **Capture models:** each puppet gets a model of each kind of object that can be captured in the stage. Yoshi (Mushroom
 Kingdom) makes his pose in his own code, not from his archive: a plain model of him had none and the stage crashed while
 it was made. `actor_srt_hook` (coop_player.c) gives our own models the usual pose then.
+
+**Moons of other kingdoms:** a moon got in another kingdom counts in that kingdom's moon count, not in the counter of
+the kingdom this game is in (`setGotShine` adds to the moon's own kingdom; if the count of the kingdom here changes
+anyway it is set back, and the log says so). So with "Follow the host" off everyone can go to another kingdom, and the
+moons come together in the shared save.
 
 **Follow the host** (on by default): the host tells everyone its kingdom and stage (`COOP_MSG_WORLD`, every 3 s and
 when it changes). A client in another kingdom goes there as soon as the host is in that kingdom's home stage (where the

@@ -964,8 +964,17 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
         ry = g->ry < -STICK_MAX ? -STICK_MAX : g->ry;
         wired = !g_x[slot].wireless;
     }
-    if (id == 0 && (own_pad || pad_moved)) InterlockedExchange(&g_pad_used, 1);
-    else if (id == 0 && kb_used) InterlockedExchange(&g_pad_used, 0);
+    if (id == 0) {
+        /* the prompts follow what was used last. The keyboard counts with a new press only, and not within 0.5 s of the
+         * pad: on the Steam Machine (Steam Input) keys held for the pad, or sent with its buttons, showed the keyboard's
+         * prompts while the player played with the pad */
+        static uint64_t kb_was; static int kb_stick_was; static ULONGLONG pad_at;
+        int kb_stick = (lx || ly) && !(own_pad || pad_moved), kb_press = kb_used && (((buttons & ~own_pad) & ~kb_was) || (kb_stick && !kb_stick_was));
+        if (!(own_pad || pad_moved)) { kb_was = buttons; kb_stick_was = kb_stick; }
+        ULONGLONG now = GetTickCount64();
+        if (own_pad || pad_moved) { pad_at = now; InterlockedExchange(&g_pad_used, 1); }
+        else if (kb_press && now - pad_at > 500) InterlockedExchange(&g_pad_used, 0);
+    }
     buttons &= ~prop_check(id, own_pad);
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
     if (g_press_until > GetTickCount64() && (GetTickCount64() / 120 & 1)) buttons |= 1ull << BTN_B;   /* online_resume */

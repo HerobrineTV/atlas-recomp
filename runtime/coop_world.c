@@ -728,9 +728,20 @@ static void apply_moons(Ctx *c, uint64_t holder, uint64_t file, int my_world, in
         /* a story moon (its entry's main quest, +456, is not -1) raises the main quest and the start point of the kingdom this
          * player is in: one of another kingdom (+460) must not; its own quest comes with the story (story_tick) */
         int32_t *entry = (int32_t *)(uintptr_t)(*(uint64_t *)(uintptr_t)(file + 2464) + (uint64_t)i * 0x238 + 456), quest = entry[0];
+        /* GameDataFile +2136: the moons got in each kingdom (what the counter at the top left and the Odyssey count);
+         * GameDataFile::setGotShine adds a listed moon to its own kingdom's (+460), not to the one this player is in */
+        int32_t *per = (int32_t *)(uintptr_t)*(uint64_t *)(uintptr_t)(file + 2136);
+        int mw = my_world >= 0 && my_world < 20 ? my_world : -1, ew = entry[1] >= 0 && entry[1] < 20 ? entry[1] : -1;
+        int32_t here0 = per && mw >= 0 ? per[mw] : 0, there0 = per && ew >= 0 ? per[ew] : 0;
         if (entry[1] != my_world) entry[0] = -1;
         gcall(c, F.set_got, file, (uint64_t)(uint32_t)i, 0, 0);
         entry[0] = quest;
+        if (per && mw >= 0 && ew >= 0 && mw != ew && per[mw] != here0) {   /* never this kingdom's for a moon of another */
+            printf("coop: moon %d of kingdom %d was counted in this kingdom %d too (%d -> %d): taken back\n", i, ew, mw, here0, per[mw]);
+            per[mw] = here0;
+        }
+        if (debug() && per) printf("coop: moon %d of kingdom %d: moons there %d -> %d, here (kingdom %d) %d -> %d\n", i, ew,
+                                   there0, ew >= 0 ? per[ew] : 0, mw, here0, mw >= 0 ? per[mw] : 0);
         g_have[i] = 1; set = 1;
         int gone = 0;
         for (int s = 0; s < g_nshine; s++) {
@@ -1147,12 +1158,21 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
         coop_send(0, COOP_MSG_MOONS, &m, sizeof m, 1);
     }
     if (follow) follow_host(c, holder, my_world, my_stage ? my_stage : "");
-    {   static int moon_at = -1, moon_idx, moon_done, frames2;  /* SMO_WORLD_MOON_AT=<stage frame>:<index>: this game gets that moon */
+    {   /* SMO_WORLD_MOON_AT=<frames>:<index>: this game gets that moon (index -1: the first moon of this kingdom not got yet),
+         * <frames> counted from when another player was first seen in this stage (also after they left it) */
+        static int moon_at = -1, moon_idx, moon_done, frames2, seen2;
         if (moon_at < 0) { const char *e = getenv("SMO_WORLD_MOON_AT"); moon_at = 0; if (e && strchr(e, ':')) { moon_at = atoi(e); moon_idx = atoi(strchr(e, ':') + 1); } }
         uint64_t ids[8]; float pos[8][3];
-        if (coop_player_near(ids, pos, 8) > 0) frames2++;   /* counted once another player is in this stage */
+        if (coop_player_near(ids, pos, 8) > 0) seen2 = 1;
+        if (seen2) frames2++;
         if (moon_at > 0 && !moon_done && frames2 >= moon_at) {
             moon_done = 1;
+            if (moon_idx < 0) {
+                uint64_t arr = *(uint64_t *)(uintptr_t)(file + 2464);
+                for (int i = 0; arr && i < NMOON && moon_idx < 0; i++)
+                    if (*(int32_t *)(uintptr_t)(arr + (uint64_t)i * 0x238 + 460) == my_world && !got(file, i)) moon_idx = i;
+                if (moon_idx < 0) { printf("coop: test moon: none left in kingdom %d\n", my_world); moon_idx = 0; }
+            }
             printf("coop: test moon %d (got before: %d)\n", moon_idx, got(file, moon_idx));
             gcall(c, F.set_got, file, (uint64_t)(uint32_t)moon_idx, 0, 0);
         }
@@ -1320,6 +1340,14 @@ void coop_world_install(void) {
             "_ZN16CrystalBreakable4initERKN2al13ActorInitInfoE",
             "_ZN6Cactus4initERKN2al13ActorInitInfoE",
             "_ZN10CactusMini4initERKN2al13ActorInitInfoE",
+            "_ZN8FrailBox4initERKN2al13ActorInitInfoE",                 /* the wooden boxes (Cap Kingdom and on) */
+            "_ZN12CardboardBox4initERKN2al13ActorInitInfoE",
+            "_ZN13BreakablePole4initERKN2al13ActorInitInfoE",
+            "_ZN26ReactionObjectCarBreakable4initERKN2al13ActorInitInfoE",
+            "_ZN22MoonBasementBreakParts4initERKN2al13ActorInitInfoE",
+            "_ZN23TRexScrollBreakMapParts4initERKN2al13ActorInitInfoE",
+            "_ZN30WaterfallWorldBigBreakableWall4initERKN2al13ActorInitInfoE",
+            "_ZN8CoinRing4initERKN2al13ActorInitInfoE",                 /* a ring of coins: gone once taken */
         };
         static const char *const k_coin[] = {                 /* gold coins: placed, and those of rings, rails and stacks */
             "_ZN4Coin4initERKN2al13ActorInitInfoE",

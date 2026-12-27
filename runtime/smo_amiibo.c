@@ -336,6 +336,17 @@ static void keep_visible(void) {                          /* the chosen row at l
     if (M.top < 0) M.top = 0;
 }
 
+/* PC port: the row under the pointer at (sx, sy) of the 1280x720 picture (mouse_menu.c), -1 none: turned back into the
+ * list's space (3 degrees about LIST_X, LIST_Y) */
+static int mouse_row(float sx, float sy) {
+    float px = sx - 640.0f - LIST_X, py = 360.0f - sy - LIST_Y;
+    float sn = sinf(3.0f * 3.14159265f / 180.0f), cs = cosf(3.0f * 3.14159265f / 180.0f);
+    float qx = cs * px + sn * py, qy = -sn * px + cs * py;
+    if (qx < ITEM_X || qx > ITEM_X + 484.0f) return -1;
+    for (int r = 0; r < VIS && M.top + r < M.n; r++) if (fabsf(qy - (ROW0 - ROW_STEP * (float)r)) <= ROW_STEP * 0.5f) return M.top + r;
+    return -1;
+}
+
 /* tests and the offline check: one frame of the menu over the picture rgba (w x h), with entry `sel` chosen, into out */
 int amiibo_menu_compose(const uint8_t *rgba, int w, int h, int sel, uint8_t *out) {
     if (!menu_load()) return 0;
@@ -387,6 +398,7 @@ void amiibo_menu_run(void *pj) {
     printf("amiibo menu: open at frame %lld (%.0f ms from the request to the first picture)\n", nvn_front_frame_next(), (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)fq.QuadPart);
     uint64_t prev = hid_menu_buttons();                    /* what is held when it opens counts only once let go */
     hid_menu_key(0); hid_menu_key(1);
+    { void mouse_menu_take(int *l, int *r, int *w, int *h); mouse_menu_take(NULL, NULL, NULL, NULL); }   /* clicks from before it opened do not count */
     int held = 0, repeat = 0, changed = 1, dirty = 0, picked = -1, shots_left = getenv("SMO_AMIIBO_SHOT_DIR") ? 3 : 0;
     static int opened;
     opened++;
@@ -408,8 +420,22 @@ void amiibo_menu_run(void *pj) {
             keep_visible();
             if (M.sel != old) changed = dirty = 1;
         }
+        int mouse_back = 0;
+        {   /* PC port: the mouse (mouse_menu.c): pointing chooses, a click puts that amiibo on the reader, right click closes,
+             * the wheel moves the choice (Shift + wheel by a page) */
+            void mouse_menu_take(int *left, int *right, int *wheel, int *hwheel);
+            int mouse_menu_screen(float *x, float *y, unsigned *seq);
+            static unsigned mseq; int ml, mr, mw, mh, hit = -1, old = M.sel; float sx, sy; unsigned seq;
+            mouse_menu_take(&ml, &mr, &mw, &mh);
+            if (mouse_menu_screen(&sx, &sy, &seq)) { hit = mouse_row(sx, sy); if (seq != mseq) { mseq = seq; if (hit >= 0) M.sel = hit; } }
+            M.sel -= mw; M.sel += mh * VIS;
+            if (mw || mh) keep_visible();
+            if (M.sel != old) changed = dirty = 1;
+            if (ml && hit >= 0) { picked = hit; break; }
+            mouse_back = mr > 0;
+        }
         if (press & BIT(B_A) || hid_menu_key(1)) { picked = M.sel; break; }
-        if (press & BIT(B_B) || hid_menu_key(0) || g_request) { InterlockedExchange(&g_request, 0); break; }
+        if (press & BIT(B_B) || hid_menu_key(0) || g_request || mouse_back) { InterlockedExchange(&g_request, 0); break; }
         if (dirty) { menu_draw(); dirty = 0; }
         if (changed && shots_left > 0) save_shot(opened, 3 - shots_left--);
         job.op = UI_MENU_SHOW; job.rgba = M.frame.px; job.w = M.frame.w; job.h = M.frame.h; job.changed = changed;

@@ -208,6 +208,16 @@ The end of every log has the counts that tell whether a run was healthy:
   `SMO_PAD_BACKEND=xinput`.
 - The button prompts follow what player 1 used last; the keyboard counts with a new key press only, and not within 0.5 s
   of the pad's input (Steam Input on the Steam Machine sent or held keys with the pad, and keyboard prompts showed).
+- The mouse in menus (`runtime/mouse_menu.c`): the game's own menus ask `rs::isTriggerUiDecide` / `...Cancel` and the
+  up / down / left / right functions (`isTrigger`, `isRepeat`, `isHold`) for the player's input; hooked, they also answer
+  for a left click, a right click and the wheel. In the lists built of rows (`MenuSelectParts`: title and pause menu,
+  `CommonSelectParts`: yes / no windows, `CommonVerticalList`: options, save files) the row under the pointer (the game's
+  own test, `al::isContainPointPane` on the row's `WinSelect` bar) is walked to with those same up / down answers, one
+  step every second frame; a click on a row chooses and decides it, beside the rows it does nothing; elsewhere (a talk, a
+  message) a click anywhere decides. While a menu asks for a decide the mouse is no camera and its buttons are not the
+  pad's. The online and the amiibo menu read the pointer with `mouse_menu_screen` / `mouse_menu_take`. Test aids:
+  `SMO_MOUSE_TEST="<frame>:<x>,<y>[:L|R|U|D] ..."` (pointer in the 1280x720 picture, frames counted from the first list
+  seen; L / R click, U / D a wheel notch), `SMO_MOUSE_LOG=1` (the lists' rows, where the pointer chose, decides).
 - amiibo: the log says when the menu opens and closes (`amiibo menu:`), what the NFC reader does (`nfp:` an amiibo held to
   it, found when the game searches, its model information read by the game, taken away) and whether → is held for the
   game (`nn::hid:`). `SMO_NERVELOG=HelpAmiibo` shows the game's amiibo mode (Wait, CountHold, Active, IconClose).

@@ -32,7 +32,8 @@ system are re-implemented by this project's runtime, with a Vulkan renderer.
 - **A modding API:** write your own code mods in C or C++ that hook the game's functions, read input and run every frame.
 - **60 fps** paced like the console, more pictures a second with frame generation (NVIDIA RTX 30 and later) or the
   experimental engine interpolation, higher render resolutions, a window or fullscreen.
-- **Controls:** keyboard and mouse (every key can be changed) or any pad, with rumble and gyro.
+- **Controls:** keyboard and mouse (every key can be changed) or any pad, with rumble and gyro. The mouse also works in
+  the menus: point at an entry, click to choose it, right click to go back, the wheel to move (Shift + wheel: left / right).
 - **A launcher** that installs what the build needs, builds the game once, updates itself from this repository's
   releases, and has a save editor with backups and all settings.
 - **Overlays in the game's own style:** pop-ups, the F1 menu (amiibo, performance, settings), the key overview and

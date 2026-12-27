@@ -709,6 +709,10 @@ static int key_for(uint32_t id, int vk, int kbidx) {         /* vk = the fixed k
         int real = sdl_on() ? nnpad_kb_vk(kbidx) : vk;
         int dbg_menu_open(void);
         down = real && keyboard_ours() && !dbg_menu_open() && (GetAsyncKeyState(real) & 0x8000) != 0;      /* PC port: not while the F1 menu is open */
+        if (down && (real == VK_LBUTTON || real == VK_RBUTTON || real == VK_MBUTTON || real == VK_XBUTTON1 || real == VK_XBUTTON2)) {
+            int mouse_menu_pointer(void);                     /* mouse_menu.c: in a menu the mouse buttons are the menu's */
+            if (mouse_menu_pointer()) down = 0;
+        }
     }
     return down;
 }
@@ -838,7 +842,8 @@ static void mouse_look(int *rx, int *ry) {
     static LONG64 last; static float sx, sy; static int was;
     HWND hw = (HWND)display_hwnd();
     int dbg_menu_open(void);
-    int on = nnpad_mouse_camera() && hw && GetForegroundWindow() == hw && !IsIconic(hw) && !(GetAsyncKeyState(VK_MENU) & 0x8000) && !dbg_menu_open();
+    int mouse_menu_pointer(void);                             /* mouse_menu.c: a menu wants the pointer */
+    int on = nnpad_mouse_camera() && hw && GetForegroundWindow() == hw && !IsIconic(hw) && !(GetAsyncKeyState(VK_MENU) & 0x8000) && !dbg_menu_open() && !mouse_menu_pointer();
     if (!on) { if (was) { InterlockedExchange(&g_mouse_capt, 0); mouse_clip(hw, 0); } was = 0; sx = sy = 0; g_mouse_gain_x = g_mouse_gain_y = 1.0f; return; }
     RECT cr; POINT c;
     GetClientRect(hw, &cr); c.x = cr.right / 2; c.y = cr.bottom / 2; ClientToScreen(hw, &c);

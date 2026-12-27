@@ -285,6 +285,7 @@ static void keep_visible(void) {
     if (O.top > O.n - VIS) O.top = O.n - VIS > 0 ? O.n - VIS : 0;
     if (O.top < 0) O.top = 0;
 }
+static float g_tab_x0[8], g_tab_x1[8];                    /* the tabs as drawn last, in layout space (x; y 196..240) */
 static int tabs(void) { int st = coop_state(); return st == 2 ? TABS : st == 4 ? TAB_WORLDS : 1; }   /* kingdoms: the host's */
 static void draw(void) {
     UiImage *d = &A.frame;
@@ -300,6 +301,7 @@ static void draw(void) {
         say(d, scr, G_L, x, 218.0f, A.row_scale, 0xf6b93bff, 1, 0); x += width(G_L, A.row_scale) + 14.0f;
         for (int i = 0; i < tabs(); i++) {
             const char *t = tr(k_tab[i]); float w = width(t, A.row_scale);
+            g_tab_x0[i] = x - 4.0f; g_tab_x1[i] = x + w + 28.0f;  /* where a click picks it (mouse_hit) */
             if (i == O.tab) ui_menu_window(d, scr, x - 4.0f, 218.0f - 22.0f, x + w + 28.0f, 218.0f + 22.0f, &A.corner, 6.0f, 0xffffffff);
             say(d, scr, t, x + 12.0f, 218.0f, A.row_scale, i == O.tab ? 0x4d4241ff : 0xffffffff, i != O.tab, 0);
             x += w + 44.0f;
@@ -513,6 +515,26 @@ static void set_tab(int t) {
     build();
     if (t == TAB_WORLDS && coop_world_here() >= 0 && coop_world_here() < O.n) O.sel = coop_world_here();
 }
+/* PC port: the mouse (mouse_menu.c). The row (or the tab) under the pointer at (sx, sy) of the 1280x720 picture: the list
+ * is drawn turned by 3 degrees around (LIST_X, LIST_Y), so the pointer is turned back into the list's space first. */
+static int mouse_row(float sx, float sy) {
+    float px = sx - 640.0f - LIST_X, py = 360.0f - sy - LIST_Y;
+    float sn = sinf(3.0f * 3.14159265f / 180.0f), cs = cosf(3.0f * 3.14159265f / 180.0f);
+    float qx = cs * px + sn * py, qy = -sn * px + cs * py;
+    if (qx < ITEM_X || qx > ITEM_X + 560.0f) return -1;
+    for (int r = 0; r < VIS && O.top + r < O.n; r++) {
+        float cy = ROW0 - ROW_STEP * (float)r;
+        int k = O.rows[O.top + r].kind;
+        if (fabsf(qy - cy) <= ROW_STEP * 0.5f) return k == R_HEAD || k == R_INFO ? -1 : O.top + r;
+    }
+    return -1;
+}
+static int mouse_tab(float sx, float sy) {
+    float x = sx - 640.0f, y = 360.0f - sy;
+    if (O.page != PG_SESSION || tabs() < 2 || y < 196.0f || y > 240.0f) return -1;
+    for (int i = 0; i < tabs(); i++) if (x >= g_tab_x0[i] && x <= g_tab_x1[i]) return i;
+    return -1;
+}
 static void move(int dir) {
     for (int k = 0; k < O.n; k++) {
         O.sel = (O.sel + dir + O.n) % O.n;
@@ -543,6 +565,7 @@ void online_menu_run(void *pj) {
     printf("online menu: open at frame %lld\n", nvn_front_frame_next());
     uint64_t prev = hid_menu_buttons();
     hid_menu_key(0); hid_menu_key(1);
+    { void mouse_menu_take(int *l, int *r, int *w, int *h); mouse_menu_take(NULL, NULL, NULL, NULL); }   /* clicks from before it opened do not count */
     int held = 0, repeat = 0, tick = 0;
     char sig[4096];
     O.sig[0] = 0;
@@ -570,7 +593,25 @@ void online_menu_run(void *pj) {
         if ((press & BIT(B_X)) && O.page == PG_GAMES) coop_browse_begin();
         if ((press & (BIT(B_L) | BIT(B_R) | BIT(B_ZL) | BIT(B_ZR))) && O.page == PG_SESSION && tabs() > 1) set_tab((O.tab + tabs() + (press & (BIT(B_L) | BIT(B_ZL)) ? -1 : 1)) % tabs());
         if ((press & BIT(B_A)) || hid_menu_key(1)) { if (O.n && activate(&O.rows[O.sel])) break; prev = hid_menu_buttons(); }
-        if ((press & BIT(B_B)) || hid_menu_key(0) || g_request) {
+        int mouse_back = 0;
+        {   /* PC port: the mouse (mouse_menu.c): pointing chooses a row, a click activates it (or picks a tab), right click is
+             * back, the wheel moves the choice, Shift + wheel changes an option's value */
+            void mouse_menu_take(int *left, int *right, int *wheel, int *hwheel);
+            int mouse_menu_screen(float *x, float *y, unsigned *seq);
+            static unsigned mseq; int ml, mr, mw, mh, hit = -1, tab = -1; float sx, sy; unsigned seq;
+            mouse_menu_take(&ml, &mr, &mw, &mh);
+            if (mouse_menu_screen(&sx, &sy, &seq)) {
+                hit = mouse_row(sx, sy); tab = mouse_tab(sx, sy);
+                if (seq != mseq) { mseq = seq; if (hit >= 0 && hit != O.sel) O.sel = hit; }
+            }
+            for (; mw > 0; mw--) move(-1);
+            for (; mw < 0; mw++) move(1);
+            if (mh && O.n && O.rows[O.sel].kind == R_OPTION && O.rows[O.sel].id != OPT_PASSWORD) change(&O.rows[O.sel], mh > 0 ? 1 : -1);
+            if (ml && tab >= 0) set_tab(tab);
+            else if (ml && hit >= 0) { O.sel = hit; if (activate(&O.rows[O.sel])) break; prev = hid_menu_buttons(); }
+            mouse_back = mr > 0;
+        }
+        if ((press & BIT(B_B)) || hid_menu_key(0) || g_request || mouse_back) {
             InterlockedExchange(&g_request, 0);
             if (O.page == PG_HOST) { O.page = PG_GAMES; O.sel = 0; O.top = 0; }
             else break;

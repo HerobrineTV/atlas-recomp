@@ -135,6 +135,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (dbg_menu_open() && m == WM_SETCURSOR) { SetCursor(LoadCursor(NULL, IDC_ARROW)); return TRUE; }
         if (dbg_menu_open() && m == WM_NCHITTEST) return HTCLIENT;
     }
+    {   /* PC port: the mouse in the menus (mouse_menu.c): its position, clicks and wheel; a free pointer there */
+        int mouse_menu_on_message(void *hwnd, unsigned m, uintptr_t w, intptr_t l, intptr_t *ret);
+        intptr_t r = 0;
+        if (mouse_menu_on_message(h, m, (uintptr_t)w, (intptr_t)l, &r)) return (LRESULT)r;
+    }
     if (m == WM_SIZE) guide_on_size();
     /* PC port: nnhid.c keeps the pointer inside the window while the mouse is the camera (ClipCursor); losing the focus or
      * holding ALT lets it go at once, also when no mouse sample comes (a pad in use) */

@@ -49,6 +49,8 @@ enum {
     COOP_MSG_HOME,                   /*   the Odyssey: status, level, unlocked kingdoms (coop_world.c), reliable */
     COOP_MSG_WARP,                   /*   host: everyone to this kingdom now (coop_world.c), reliable */
     COOP_MSG_STORY,                  /*   how far the story is in each kingdom (coop_world.c), reliable */
+    COOP_MSG_ITEM,                   /*   a shop item a player bought (costume, cap, souvenir, sticker): bought for all, reliable */
+    COOP_MSG_PURPLE_USE,             /*   purple coins a player paid in a shop: paid for all (coop_world.c), reliable */
     COOP_MSG_MODE_FIRST   = 0x400,   /* the rounds of hide and seek and tag (coop_mode.c): phase and time, what happened */
 };
 

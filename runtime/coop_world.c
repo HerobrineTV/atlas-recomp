@@ -356,6 +356,114 @@ static void checkpoints_tick(Ctx *c, uint64_t holder, const char *my_stage) {
         if (!strcmp(g_kpend[k].stage, my_stage)) { cp_apply(c, holder, &g_kpend[k], my_stage); g_kpend[k--] = g_kpend[--g_nkpend]; }
 }
 
+/* ---- shops. GameDataFile::buyItem(const ShopItem::ItemInfo *, bool) puts a bought costume, cap, souvenir or sticker into
+ * the save: the item's type (ItemInfo +132, 0..3) picks one of four lists of 64 names (+1776 ... +1800), its name
+ * (ItemInfo +4) goes into the first empty place, then a save is asked for; with the bool the game also counts what is
+ * bought (achievements). That is all buyItem and isBuyItem read of the ItemInfo, so the others are told the type and the
+ * name (COOP_MSG_ITEM) and buy it the same way with an ItemInfo of their own made of those two. The coins come through
+ * the purse (COOP_MSG_COINS); a moon bought is a moon (COOP_MSG_MOON).
+ *
+ * Purple coins: a kingdom's purple coins to spend are those got (+2560, an int per kingdom) minus those paid
+ * (+1512, the same); GameDataFile::useCoinCollect(n) adds n to the paid ones of the kingdom at +2544. The paying game
+ * tells the others (COOP_MSG_PURPLE_USE: that kingdom index, n), they add the same and ask for a save. */
+typedef struct { int32_t type, count; char name[128]; } ItemMsg;
+typedef struct { int32_t coin_world, n; } PurpleUseMsg;
+static ItemMsg g_iin[32]; static int g_niin;                   /* network thread -> game thread */
+static PurpleUseMsg g_uin[32]; static int g_nuin;
+static int g_item_applying;
+static uint64_t ITEM_IS_BUY;                                   /* GameDataFile::isBuyItem(const ShopItem::ItemInfo *) const */
+static void item_buy_hook(Ctx *c, void (*original)(Ctx *c)) {   /* GameDataFile::buyItem(const ShopItem::ItemInfo *, bool) */
+    uint64_t file = c->x[0], info = c->x[1]; int count = (int)(c->x[2] & 1);
+    int was = g_item_applying || !info || !ITEM_IS_BUY || !coop_active() ? 1 : (int)(gcall(c, ITEM_IS_BUY, file, info, 0, 0) & 1);
+    original(c);
+    if (was || !coop_save_synced() || !(gcall(c, ITEM_IS_BUY, file, info, 0, 0) & 1)) return;
+    ItemMsg m; memset(&m, 0, sizeof m);
+    m.type = *(int32_t *)(uintptr_t)(info + 132); m.count = count;
+    memcpy(m.name, (const void *)(uintptr_t)(info + 4), sizeof m.name - 1);
+    if (!m.name[0]) return;
+    coop_send(0, COOP_MSG_ITEM, &m, sizeof m, 1);
+    printf("coop: %s (shop item type %d) bought here, told the others\n", m.name, m.type);
+}
+static void purple_use_hook(Ctx *c, void (*original)(Ctx *c)) { /* GameDataFile::useCoinCollect(int) */
+    uint64_t file = c->x[0]; int32_t n = (int32_t)c->x[1];
+    int32_t w = *(int32_t *)(uintptr_t)(file + 2544);
+    original(c);
+    if (!coop_active() || !coop_save_synced() || !n) return;
+    PurpleUseMsg m = {w > 0 ? w : 0, n};
+    coop_send(0, COOP_MSG_PURPLE_USE, &m, sizeof m, 1);
+    printf("coop: %d purple coins of kingdom %d paid here, told the others\n", n, m.coin_world);
+}
+static int purple_left(uint64_t file, int w) {
+    uint64_t got = *(uint64_t *)(uintptr_t)(file + 2560), paid = *(uint64_t *)(uintptr_t)(file + 1512);
+    return got && paid ? *(int32_t *)(uintptr_t)(got + (uint64_t)w * 4) - *(int32_t *)(uintptr_t)(paid + (uint64_t)w * 4) : -1;
+}
+static void shops_tick(Ctx *c, uint64_t file) {
+    ItemMsg in[32]; PurpleUseMsg use[32]; int n, nu;
+    EnterCriticalSection(&g_lock);
+    n = g_niin; memcpy(in, g_iin, sizeof(ItemMsg) * (size_t)n); g_niin = 0;
+    nu = g_nuin; memcpy(use, g_uin, sizeof(PurpleUseMsg) * (size_t)nu); g_nuin = 0;
+    LeaveCriticalSection(&g_lock);
+    static uint64_t buy;
+    if (!buy) buy = modapi_symbol("_ZN12GameDataFile7buyItemEPKN8ShopItem8ItemInfoEb");
+    for (int k = 0; k < n && buy && ITEM_IS_BUY; k++) {
+        static __declspec(align(16)) uint8_t info[256];
+        memset(info, 0, sizeof info);
+        memcpy(info + 4, in[k].name, sizeof in[k].name);
+        *(int32_t *)(info + 132) = in[k].type;
+        if (gcall(c, ITEM_IS_BUY, file, (uint64_t)(uintptr_t)info, 0, 0) & 1) continue;      /* had it already */
+        g_item_applying = 1;
+        gcall(c, buy, file, (uint64_t)(uintptr_t)info, (uint64_t)(uint32_t)in[k].count, 0);
+        g_item_applying = 0;
+        printf("coop: %s (shop item type %d) bought by another player%s\n", in[k].name, in[k].type,
+               gcall(c, ITEM_IS_BUY, file, (uint64_t)(uintptr_t)info, 0, 0) & 1 ? "" : ": not taken (no room in the list?)");
+    }
+    for (int k = 0; k < nu; k++) {
+        uint64_t paid = *(uint64_t *)(uintptr_t)(file + 1512);
+        if (!paid || use[k].coin_world < 0 || use[k].coin_world >= MAX_WORLDS) continue;
+        int was = purple_left(file, use[k].coin_world);
+        *(int32_t *)(uintptr_t)(paid + (uint64_t)use[k].coin_world * 4) += use[k].n;
+        uint64_t h = *(uint64_t *)(uintptr_t)(file + 2128);
+        if (h && F.save_frame) gcall(c, F.save_frame, h, 0, 0, 0);
+        printf("coop: %d purple coins of kingdom %d paid by another player (left %d -> %d)\n", use[k].n, use[k].coin_world, was, purple_left(file, use[k].coin_world));
+    }
+    /* TEST AID: SMO_WORLD_BUY_AT=<stage frames>:<list 0..3>[:<n>] buys n items (default 1) of that list of the shops'
+     * items (GameDataHolder +272/+288/+304/+320: count, then the ItemInfo pointers) not bought yet, through the game's
+     * buyItem; SMO_WORLD_PURPLE_PAY_AT=<stage frames>:<n> pays n purple coins of this kingdom through useCoinCollect. */
+    static int buy_at = -1, buy_list, buy_n, pay_at = -1, pay_n, frames, seen;
+    if (buy_at < 0) {
+        const char *e = getenv("SMO_WORLD_BUY_AT"); buy_at = 0;
+        if (e && sscanf(e, "%d:%d:%d", &buy_at, &buy_list, &buy_n) < 3) buy_n = 1;
+        e = getenv("SMO_WORLD_PURPLE_PAY_AT"); pay_at = 0;
+        if (e && strchr(e, ':')) { pay_at = atoi(e); pay_n = atoi(strchr(e, ':') + 1); }
+    }
+    uint64_t ids[8]; float pos[8][3];
+    if (coop_player_near(ids, pos, 8) > 0) seen = 1;
+    if (seen) frames++;
+    if (buy_at > 0 && frames >= buy_at && buy_n > 0 && buy && ITEM_IS_BUY && buy_list >= 0 && buy_list < 4) {
+        uint64_t h = *(uint64_t *)(uintptr_t)(file + 2128);
+        int32_t cnt = h ? *(int32_t *)(uintptr_t)(h + 272 + (uint64_t)buy_list * 16) : 0;
+        uint64_t arr = h ? *(uint64_t *)(uintptr_t)(h + 280 + (uint64_t)buy_list * 16) : 0;
+        int done = 0;
+        for (int i = 0; arr && i < cnt && !done; i++) {
+            uint64_t it = *(uint64_t *)(uintptr_t)(arr + (uint64_t)i * 8);
+            if (!it || gcall(c, ITEM_IS_BUY, file, it, 0, 0) & 1) continue;
+            printf("coop: test buy: %s (list %d, type %d) here\n", (const char *)(uintptr_t)(it + 4), buy_list, *(int32_t *)(uintptr_t)(it + 132));
+            gcall(c, buy, file, it, 1, 0);
+            done = 1;
+        }
+        if (!done) { printf("coop: test buy: nothing left to buy in list %d (%d items)\n", buy_list, cnt); buy_n = 0; }
+        else { buy_n--; buy_at = frames + 60; }
+    }
+    if (pay_at > 0 && frames >= pay_at) {
+        static uint64_t use_fn; if (!use_fn) use_fn = modapi_symbol("_ZN12GameDataFile14useCoinCollectEi");
+        int w = *(int32_t *)(uintptr_t)(file + 2544); if (w < 0) w = 0;
+        printf("coop: test pay %d purple coins of kingdom %d here (left %d)\n", pay_n, w, purple_left(file, w));
+        if (use_fn) gcall(c, use_fn, file, (uint64_t)(uint32_t)pay_n, 0, 0);
+        printf("coop: test pay: left %d\n", purple_left(file, w));
+        pay_at = 0;
+    }
+}
+
 /* ---- the Odyssey. Its state is GameProgressData (GameDataFile + HOME_DATA): a status that only goes up (1 activated,
  * 2 launched, 3 found Bowser, 4 crashed, 5 repaired, 6 attacked by the boss, 7 repaired by the crashed boss: each of the
  * game's setters takes the next step only), the Odyssey's level (moons given to it, up to 9) and which kingdoms are
@@ -1137,7 +1245,7 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
     }
     if (F.is_alive) breaks_tick(c, my_stage ? my_stage : "");      /* objects: live, whatever save is played */
     if (!coop_save_synced()) {                                     /* a client still on its own save: nothing taken or told */
-        EnterCriticalSection(&g_lock); g_nin = 0; g_ncin = 0; g_coin_in = 0; g_coin_in_n = 0; g_nkin = 0; g_home_fresh = 0; LeaveCriticalSection(&g_lock);
+        EnterCriticalSection(&g_lock); g_nin = 0; g_ncin = 0; g_coin_in = 0; g_coin_in_n = 0; g_nkin = 0; g_home_fresh = 0; g_niin = 0; g_nuin = 0; LeaveCriticalSection(&g_lock);
         if (F.unlock) home_state(c, file, &g_home_seen);
         for (int i = 0; i < NMOON; i++) g_have[i] = (uint8_t)got(file, i);
         g_coins_seen = -1; story_forget();
@@ -1148,6 +1256,7 @@ void coop_world_tick(Ctx *c, const char *my_stage) {
     if (F.coin_find) { apply_coins(c, file, my_world, follow, my_stage ? my_stage : ""); coins_test(c, file, my_stage ? my_stage : ""); }
     if (F.add_coin) coins_tick(c, file);
     if (F.cp_set) checkpoints_tick(c, holder, my_stage ? my_stage : "");
+    shops_tick(c, file);
     if (F.unlock) home_tick(c, file);
     if (SCENARIO_OFF) { story_tick(c, holder, file, my_world, my_stage ? my_stage : ""); story_walk(c, holder, file, my_world, my_stage ? my_stage : ""); }
     if (g_frame % 30 == 0) send_moons(file, my_world);
@@ -1275,6 +1384,14 @@ void coop_world_message(uint64_t from, int type, const uint8_t *data, uint32_t s
         EnterCriticalSection(&g_lock);
         if (g_nkin < 32) { memcpy(&g_kin[g_nkin], data, sizeof(CheckMsg)); g_kin[g_nkin].stage[63] = 0; g_kin[g_nkin].id[127] = 0; g_nkin++; }
         LeaveCriticalSection(&g_lock);
+    } else if (type == COOP_MSG_ITEM && size >= sizeof(ItemMsg)) {
+        EnterCriticalSection(&g_lock);
+        if (g_niin < 32) { memcpy(&g_iin[g_niin], data, sizeof(ItemMsg)); g_iin[g_niin].name[127] = 0; if (g_iin[g_niin].type >= 0 && g_iin[g_niin].type < 4) g_niin++; }
+        LeaveCriticalSection(&g_lock);
+    } else if (type == COOP_MSG_PURPLE_USE && size >= sizeof(PurpleUseMsg)) {
+        EnterCriticalSection(&g_lock);
+        if (g_nuin < 32) { memcpy(&g_uin[g_nuin], data, sizeof(PurpleUseMsg)); if (g_uin[g_nuin].n > -1000 && g_uin[g_nuin].n < 1000) g_nuin++; }
+        LeaveCriticalSection(&g_lock);
     } else if (type == COOP_MSG_HOME && size >= sizeof(HomeMsg)) {
         EnterCriticalSection(&g_lock);
         memcpy(&g_home_in, data, sizeof(HomeMsg)); g_home_fresh = 1;
@@ -1330,6 +1447,9 @@ void coop_world_install(void) {
         modapi_hook_name("_ZN13CoinCollect2D4initERKN2al13ActorInitInfoE", coin2d_init_hook);
     }
     else { F.coin_find = 0; printf("coop: purple coins are not shared in this game version (a game function was not found)\n"); }
+    ITEM_IS_BUY = modapi_symbol("_ZNK12GameDataFile9isBuyItemEPKN8ShopItem8ItemInfoE");
+    if (!ITEM_IS_BUY || modapi_hook_name("_ZN12GameDataFile7buyItemEPKN8ShopItem8ItemInfoEb", item_buy_hook)) { ITEM_IS_BUY = 0; printf("coop: shop items are not shared in this game version\n"); }
+    if (modapi_hook_name("_ZN12GameDataFile14useCoinCollectEi", purple_use_hook)) printf("coop: purple coins paid are not shared in this game version\n");
     F.is_alive = modapi_symbol("_ZN2al7isAliveEPKNS_9LiveActorE");
     if (F.is_alive && F.pid_create && F.pid_string) {
         static const char *const k_breakable[] = {            /* what breaks and stays broken until the stage is made again */

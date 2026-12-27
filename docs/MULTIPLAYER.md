@@ -385,6 +385,14 @@ same coin in their save (count and save request as the game does) and a coin wit
 (`COOP_MSG_COIN`), also on the 2D walls. `SMO_WORLD_PURPLE_AT=<s>:<first>:<n>` (TEST) lets this game collect n of them and
 logs the count and the coins still there.
 
+**Shops:** a costume, cap, souvenir or sticker bought in a game is bought in the others too
+(`GameDataFile::buyItem`, `COOP_MSG_ITEM`: the item's type and name; the others buy it through the game's own
+`buyItem`, so it is in their wardrobe, the Odyssey and the save). The coins come through the purse, a moon bought is a
+moon. Purple coins paid in a shop (`GameDataFile::useCoinCollect`) are paid in the others too (`COOP_MSG_PURPLE_USE`: the
+kingdom's index and how many), so nobody spends them twice. `SMO_WORLD_BUY_AT=<stage frames>:<list 0..3>[:<n>]` (TEST)
+buys n items of one of the shops' four lists not bought yet, `SMO_WORLD_PURPLE_PAY_AT=<stage frames>:<n>` (TEST) pays n
+purple coins of this kingdom.
+
 **Broken objects:** rocks, walls and crates of the map (`BreakMapParts`), brick blocks (3D and 2D), crystals, cacti, the
 wooden and cardboard boxes (`FrailBox`, `CardboardBox`), poles, breakable cars and walls, and the coin rings (`CoinRing`)
 are listed with their placement id when made. One that dies in a game is told to the others (`COOP_MSG_BREAK`), where

@@ -447,6 +447,17 @@ static int ext_open_bytes(Ext *e, unsigned char *data, size_t size) {
             strcpy(tr->mime, "application/octet-stream");
         }
         IMFMediaType_Release(t);
+        /* Media Foundation hands out decoded frames and samples, whatever the codec; the game only builds decoders for
+         * the types it knows (H.264, VP8, VP9, AAC, Vorbis) and took any other track for the wrong kind: under Proton,
+         * which plays a placeholder (Theora video, Opus audio) for a movie it cannot decode, the game crashed in
+         * VideoRenderer::onOutputAvailable. Other codecs are named as the game's own. */
+        if (tr->kind == 0 && !strcmp(tr->mime, "video/unknown")) {
+            printf("movie: track %d: video codec %08x passed to the game as H.264 (Media Foundation decodes it)\n", e->ntracks - 1, fcc);
+            strcpy(tr->mime, "video/avc");
+        } else if (tr->kind == 1 && strcmp(tr->mime, "audio/mp4a-latm") && strcmp(tr->mime, "audio/vorbis")) {
+            printf("movie: track %d: %s passed to the game as AAC (Media Foundation decodes it)\n", e->ntracks - 1, tr->mime);
+            strcpy(tr->mime, "audio/mp4a-latm");
+        }
     }
     printf("movie: opened %s: %zu bytes, %.1f s, %d tracks:", e->path, size, e->duration_us / 1e6, e->ntracks);
     for (int i = 0; i < e->ntracks; i++) {
